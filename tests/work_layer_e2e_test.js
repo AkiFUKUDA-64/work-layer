@@ -16,7 +16,7 @@ const { makeGas } = require('./fake_gas');
 
 const WEB = path.join(__dirname, '..');
 const GAS_DIR = path.join(WEB, 'gas');
-const GAS_FILES = ['定義.js', '認証.js', '台帳.js', '通知.js', '記憶.js', '承認.js', '依頼.js', '連携.js', 'API.js'];
+const GAS_FILES = ['定義.js', '認証.js', '台帳.js', '通知.js', '記憶.js', '事実.js', '承認.js', '依頼.js', '連携.js', 'API.js'];
 const CHROME = process.env.CHROME ||
   (fs.existsSync('/usr/bin/google-chrome') ? '/usr/bin/google-chrome'
     : '/opt/ms-playwright/chromium-1255/chrome-linux64/chrome');

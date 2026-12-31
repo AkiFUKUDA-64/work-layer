@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const FILES = ['定義.js', '認証.js', '台帳.js', '通知.js', '記憶.js', '承認.js', '依頼.js', '連携.js', '移行.js', 'API.js'];
+const FILES = ['定義.js', '認証.js', '台帳.js', '通知.js', '記憶.js', '事実.js', '承認.js', '依頼.js', '連携.js', '移行.js', 'API.js'];
 
 const parts = FILES.map((f) => `// ===== gas/${f} =====\n` + readFileSync(join(here, '..', 'gas', f), 'utf8'));
 let src = parts.join('\n');

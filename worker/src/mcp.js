@@ -10,6 +10,27 @@ const TASKS = 'io.modelcontextprotocol/tasks';
 const META = 'io.modelcontextprotocol/';
 const str = (description) => ({ type: 'string', description });
 const ID = str('work_inbox が返した request_id');
+const FACTS = {
+  type: 'array', maxItems: 10, description: '後で変わる内容（設定値・期日・担当など）を、期間つきの事実として添える',
+  items: {
+    type: 'object', required: ['subject', 'predicate', 'object'],
+    properties: {
+      subject: str('案件の名前、AIの名前、記憶id（M001）、依頼id のどれか'),
+      predicate: { type: 'string', enum: ['決まり', '状況', '期日', '受け持つ', '依存する', '置き換える', '関連する'], description: '決まり・状況・期日は同時に1つだけ。関連する は意味まで言えないときだけ' },
+      topic: str('項目名（例: 同期の間隔）'), object: str('内容。期日は YYYY-MM-DD'),
+      valid_from: str('いつから（YYYY-MM-DD）。省くと今日'), valid_to: str('終わる日（この日にはもう有効でない）。決まっているときだけ'),
+      confidence: { type: 'number', description: '確かさ（0より大きく1以下）。推測なら0.5未満' }
+    }
+  }
+};
+const SEARCH = {
+  query: str('曖昧な言葉・似た記憶を探すとき。近い順に返る'),
+  subject: str('構造検索: 案件の名前・AIの名前・記憶id・依頼id'),
+  predicate: { type: 'string', enum: ['決まり', '状況', '期日', '受け持つ', '依存する', '置き換える', '関連する'] },
+  topic: str('項目名'), object: str('内容が一致するもの'), not_object: str('内容がこれ以外のもの'),
+  at: str('その日に有効だった事実（YYYY-MM-DD）。all で終わったものも含む。省くと今日'),
+  count: { type: 'boolean', description: '件数だけを返す' }, missing: { type: 'boolean', description: 'predicate の事実が無い案件を返す' }
+};
 const TOOLS = {
   work_inbox: {
     action: 'wk_inbox', title: '受け箱を見る',
@@ -34,7 +55,12 @@ const TOOLS = {
   work_remember: {
     action: 'wk_propose', title: '記憶の候補を出す',
     description: '次の作業でも役立つ決まり・事実・教訓を、共有記憶の候補として1件出す。採否はムニンが決める。個人情報・鍵は書かない。',
-    inputSchema: { type: 'object', required: ['request_id', 'summary'], properties: { request_id: ID, summary: str('1行の要約'), body: str('理由や条件などの詳細') } }
+    inputSchema: { type: 'object', required: ['request_id', 'summary'], properties: { request_id: ID, summary: str('1行の要約'), body: str('理由や条件などの詳細'), facts: FACTS } }
+  },
+  work_search: {
+    action: 'wk_memory_search', title: '記憶を探す',
+    description: '記憶を探す。言い回しが曖昧なときは query。誰が・何を・いつまで・全部・件数・〜以外・〜が無い・ある時点のことは subject・predicate・at・count・missing を使う（漏れなく返る）。何も付けなければ、いま有効な事実だけが返る。',
+    inputSchema: { type: 'object', properties: SEARCH }
   },
   work_gate: {
     action: 'wk_gate', title: '承認カードを出す',
@@ -54,6 +80,7 @@ const RULES = [
   '本人が依頼のid（REQ-）を挙げたら、その依頼だけに答える。',
   '返答は日本語で、結論から短く。必要ならWeb検索などで確かめ、出典を書く。',
   'コードを作る・直す依頼は引き受けず、担当を「おまかせ」かコード制作の担当に変えて送るよう返答する。',
+  '過去に決めたこと・期日・担当を前提にするときは、work_search で今も有効かを確かめる。【終了】と付いた事実は、いまのこととして書かない。',
   '削除・外部送信・購入は、ほかのコネクタが使えても自分で実行せず、work_gate で承認カードを出す。',
   '個人情報（氏名・住所・電話番号・メールアドレスなど）と鍵・パスワードを書かない。検知されると全体が停止する。'
 ].join('\n');
@@ -61,6 +88,7 @@ const RULES = [
 function show(name, d) {
   if (name === 'work_inbox' || name === 'work_wait') return d.items.length ? RULES + '\n\n' + JSON.stringify(d.items, null, 1) : '依頼はありません。';
   if (name === 'work_recall') return d.memories.map((x) => `[${x.id}] 更新 ${x.updated}\n${x.text}`).join('\n\n');
+  if (name === 'work_search') return d.text;
   if (name === 'work_remember') return d.accepted ? '候補を出しました。' : '受け付けませんでした: ' + d.reason;
   return name === 'work_gate' ? '承認カードを出しました。この依頼はここで終えてください。' : '返答を届けました。';
 }

@@ -271,8 +271,8 @@ export class Engine {
         id: r.id, unit_name: r.unit_name, body: String((r.chat && this.chat.boardNotice(r.id)) || r.body || '').slice(0, 500), status: r.status, assignee: r.assignee,
         next_step: r.next_step, unit_stopped: stoppedUnits.has(r.unit_id), noted: noted(r.id)
       })).concat(memory ? [{
-        id: memory.id, unit_name: '共有記憶', body: `記憶の候補が${memory.count}件あります。`, status: '振り分け待ち', assignee: 'ムニン', unit_stopped: false, noted: noted(memory.id),
-        next_step: 'wk_next の memory_candidates を1件ずつ、wk_memory に candidate_id を渡して書く（見送りは reject: true と reason）'
+        id: memory.id, unit_name: '共有記憶', body: memory.body, status: '振り分け待ち', assignee: 'ムニン', unit_stopped: false, noted: noted(memory.id),
+        next_step: memory.next_step
       }] : []),
       // 依頼が「あなた待ち」なら依頼側の知らせで足りるため、承認だけ残っているものに限る
       approvals: home.pending_gates.filter((g) => !g.expired && !g.tampered && !waiting.has(g.request_id))
@@ -287,7 +287,7 @@ export class Engine {
     const p = body.params && typeof body.params === 'object' ? body.params : {};
     return this.commit({ track: true, actor: WATCH }, () => {
       const at = this.rules.wkNowIso_();
-      if (/^MEM-C\d+$/.test(String(p.id || ''))) { this.store.markReceived(p.id, WATCH, at); return { ok: true, data: { current: true } }; }
+      if (/^MEM-[CK]\d+$/.test(String(p.id || ''))) { this.store.markReceived(p.id, WATCH, at); return { ok: true, data: { current: true } }; }
       const r = this.store.findById('依頼', String(p.id || ''));
       if (r) {
         const current = r['状態'] === p.status && r['担当'] === p.assignee;
@@ -321,6 +321,7 @@ export class Engine {
       this.db.run('DELETE FROM receipts WHERE at_ms < ?', cutoff);
       this.db.run('DELETE FROM stream WHERE seq <= ?', this.store.seq() - STREAM_KEEP);
       this.rules.wkCheckOverdueRouting_(this.rules.wkStorage_().ss);
+      this.rules.wkMemoryCheckTick_(this.rules.wkStorage_()); // 記憶の定期点検（7日おき）
     });
   }
 
@@ -338,6 +339,8 @@ export class Engine {
       if (g['状態'] === '待ち' || (g['状態'] === '承認済み' && !g['使用時刻'])) c.push(parse(g['期限']) + 1000);
     }
     c.push(...this.chat.nextWakes());
+    const check = this.tx(() => this.rules.wkMemoryCheckDueMs_(this.rules.wkStorage_()));
+    if (check) c.push(check);
     for (const o of this.db.all('SELECT MIN(next_ms) AS t FROM outbox')) if (o.t != null) c.push(Math.max(Number(o.t), now + 1000));
     const future = c.filter((t) => t > now);
     return future.length ? Math.min(...future) : null;

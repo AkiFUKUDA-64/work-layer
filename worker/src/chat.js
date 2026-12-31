@@ -10,7 +10,7 @@ const HANDOFF_MAX = 16000;
 const ASK_TTL_MS = 24 * 3600000;
 const ACTIVE = new Set(['sent', 'running']);
 const HOST = '常駐サーバー';
-const TOOLS = { work_route: 'wk_route', work_report: 'wk_report', work_verify: 'wk_verify', work_gate: 'wk_gate', work_claim: 'wk_claim', work_recall: 'wk_recall', work_remember: 'wk_propose' };
+const TOOLS = { work_route: 'wk_route', work_report: 'wk_report', work_verify: 'wk_verify', work_gate: 'wk_gate', work_claim: 'wk_claim', work_recall: 'wk_recall', work_search: 'wk_memory_search', work_remember: 'wk_propose' };
 export const CHAT_ACTIONS = { wk_chat_send: 'send', wk_chat_stop: 'stop', wk_chat_answer: 'answer', wk_chat_open: 'open', wk_chat_paste: 'paste' };
 
 const newId = (p) => p + '_' + randomUUID().replace(/-/g, '').slice(0, 20);
@@ -300,11 +300,22 @@ export class Chat {
     return m ? m.text : '';
   }
 
-  /** 記憶の候補が残っているという知らせ。新しい候補が出るたびに1回だけ。出したAIがまだ作業中なら、まとめるため待つ */
+  /** 記憶の候補が残っているという知らせ。新しい候補が出るたびと、定期点検で見つかったときに1回だけ。出したAIがまだ作業中なら、まとめるため待つ */
   memoryNotice() {
     const all = this.rules.wkReadCandidates_(this.st()).items;
-    if (!all.length || all.some((c) => c.request_id && this.runOf(c.request_id))) return null;
-    return { id: 'MEM-' + all.at(-1).id, count: all.length };
+    if (all.some((c) => c.request_id && this.runOf(c.request_id))) return null;
+    if (all.length) {
+      return {
+        id: 'MEM-' + all.at(-1).id, body: `記憶の候補が${all.length}件あります。`,
+        next_step: 'wk_next の memory_candidates を1件ずつ、wk_memory に candidate_id を渡して書く（見送りは reject: true と reason）。期間・担当・設定値など、後で確かめる内容は facts も付ける'
+      };
+    }
+    // 候補が無いときだけ、定期点検の結果を知らせる（中身が前回と同じなら知らせない）
+    const check = this.rules.wkReadMemoryCheck_();
+    return check && check.notice ? {
+      id: check.notice, body: `記憶の定期点検で、確かめたいことが${check.count}件あります。`,
+      next_step: 'wk_memory_check で一覧を受け取り、1件ずつ wk_memory（書き直し・まとめる）か wk_fact（足す・閉じる）で直す'
+    } : null;
   }
 
   /** 本人のアプリが受け取る依頼の一覧。version は「どこまで読んで答えたか」の印 */
@@ -326,7 +337,7 @@ export class Chat {
       this.e.store.markReceived(id, ai, this.rules.wkNowIso_());
       items.push({
         request_id: id, unit_name: u['名前'], version: this.version(id), conversation: transcript(list),
-        memories: this.rules.wkRelatedMemories_(this.st(), u.id, u['分野'], 10).map((m) => m.line)
+        memories: this.rules.wkRelatedMemories_(this.st(), u.id, u['分野'], 10, (list.filter((m) => m.role === 'owner').at(-1) || {}).text).map((m) => m.line)
       });
       if (items.length >= 5) break;
     }
@@ -420,7 +431,8 @@ export class Chat {
       this.codeOnly(r['担当']) ? '- あなたはコード制作専用です。コードを作る・直す・試す作業だけを行う。調査・文案・相談には答えず、「担当をおまかせかGemini／Claudeにして送ってください」とだけ返す。' : this.rules.wkSeat_(r['担当']).role ? '- あなたの役割: ' + this.rules.wkSeat_(r['担当']).role + '。' : '',
       this.rules.wkSeat_(r['担当']).as_is ? '- コードを作る・直す依頼は引き受けない。担当を「おまかせ」かコード制作の担当に変えて送るよう案内する。' : '',
       item.memories && item.memories.length ? '関連する記憶（1行の索引）。使うときは work_recall で本文を開く。開いたものだけが「使った記憶」として記録される:\n' + item.memories.join('\n') : '',
-      purpose === 'work' ? '- 次の作業でも役立つ決まり・事実・失敗の教訓が分かったときだけ、work_remember で記憶の候補を出す。記憶に書くかどうかはムニンが決める。' : ''
+      purpose === 'work' ? '- 過去に決めたこと・期日・担当を前提にするときは、work_search で今も有効かを確かめる。【終了】と付いた事実は、いまのこととして書かない。' : '',
+      purpose === 'work' ? '- 次の作業でも役立つ決まり・事実・失敗の教訓が分かったときだけ、work_remember で記憶の候補を出す。設定値・期日・担当のように後で変わるものは facts も付ける。記憶に書くかどうかはムニンが決める。' : ''
     ].filter(Boolean).join('\n');
   }
 

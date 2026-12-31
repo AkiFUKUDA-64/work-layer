@@ -1174,88 +1174,72 @@
   }
 
   // ---------- 画面描画：2D記憶グラフ ＋ 記録 ----------
+  // 大きい点＝サイドチャット（単位）、小さい点＝記憶。つながりのあるものだけを出す
   function memoryGraphHtml(g) {
     if (!g) return skeletonGraphHtml();
-    var W = 640, H = 360;
-    var cx = W / 2, cy = H / 2;
-    var ais = g.ais || [];
-    var mems = g.memories || [];
-
-    var aiPos = {};
-    ais.forEach(function (a, i) {
-      var ang = (Math.PI * 2 * i / Math.max(1, ais.length)) - Math.PI / 2;
-      aiPos[a.id] = { x: cx + Math.cos(ang) * 135, y: cy + Math.sin(ang) * 115, node: a };
+    var W = 640, H = 360, cx = W / 2, cy = H / 2;
+    var edges = g.chat_edges || [], mems = g.memories || [], names = {};
+    (g.chats || []).forEach(function (c) { names[c.id] = c.name; });
+    var chats = (g.chats || []).filter(function (c) {
+      return c.written || c.used.length || edges.some(function (e) { return e.a === c.id || e.b === c.id; });
     });
-    var memPos = {};
+    var chatPos = {}, memPos = {};
+    chats.forEach(function (c, i) {
+      var ang = (Math.PI * 2 * i / Math.max(1, chats.length)) - Math.PI / 2;
+      chatPos[c.id] = { x: cx + Math.cos(ang) * 215, y: cy + Math.sin(ang) * 130 };
+    });
     mems.forEach(function (m, i) {
-      var ang = (Math.PI * 2 * i / Math.max(1, mems.length)) - Math.PI / 4;
-      var rad = mems.length === 1 ? 0 : 58;
-      memPos[m.id] = { x: cx + Math.cos(ang) * rad, y: cy + Math.sin(ang) * rad, node: m };
+      var ang = (Math.PI * 2 * i / Math.max(1, mems.length)) - Math.PI / 4, rad = mems.length === 1 ? 0 : 62;
+      memPos[m.id] = { x: cx + Math.cos(ang) * rad, y: cy + Math.sin(ang) * rad };
     });
+    var line = function (p, q, attrs) {
+      return '<line x1="' + p.x.toFixed(1) + '" y1="' + p.y.toFixed(1) + '" x2="' + q.x.toFixed(1) + '" y2="' + q.y.toFixed(1) + '" ' + attrs + ' />';
+    };
 
-    var svg = '<svg class="wk-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="2D記憶共有グラフ">';
-    svg += '<defs><filter id="wkNodeShadow" x="-30%" y="-30%" width="160%" height="160%">' +
-      '<feDropShadow dx="0" dy="3" stdDeviation="3.5" flood-color="#1d1d1f" flood-opacity="0.16"/>' +
-      '</filter></defs>';
-
-    (g.ai_edges || []).forEach(function (e) {
-      var pa = aiPos[e.a], pb = aiPos[e.b];
-      if (!pa || !pb) return;
-      var sw = e.measured ? (1.8 + Math.min(1, e.strength || 0) * 6.2) : 1.25;
-      var dash = e.measured ? '' : ' stroke-dasharray="4 4"';
-      var stroke = e.measured ? '#007aff' : '#aeb2ba';
-      svg += '<line x1="' + pa.x.toFixed(1) + '" y1="' + pa.y.toFixed(1) + '" x2="' + pb.x.toFixed(1) + '" y2="' + pb.y.toFixed(1) +
-        '" stroke="' + stroke + '" stroke-width="' + sw.toFixed(1) + '" stroke-linecap="round" stroke-opacity="' + (e.measured ? '0.82' : '0.6') + '"' + dash + ' />';
-      if (e.measured) {
-        var mx = (pa.x + pb.x) / 2, my = (pa.y + pb.y) / 2;
-        svg += '<text x="' + mx.toFixed(1) + '" y="' + (my - 5).toFixed(1) + '" text-anchor="middle" font-size="11" fill="#0055b3" font-weight="700">' + esc(e.label) + '</text>';
-      }
+    var svg = '<svg class="wk-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="サイドチャットどうしの記憶共有グラフ">';
+    edges.forEach(function (e) {
+      var p = chatPos[e.a], q = chatPos[e.b];
+      if (!p || !q) return;
+      svg += line(p, q, e.measured
+        ? 'stroke="#007aff" stroke-width="' + (1.8 + Math.min(1, e.strength || 0) * 6.2).toFixed(1) + '" stroke-linecap="round" stroke-opacity="0.82"'
+        : 'stroke="#aeb2ba" stroke-width="1.25" stroke-dasharray="4 4"');
+      if (e.measured) svg += '<text x="' + ((p.x + q.x) / 2).toFixed(1) + '" y="' + ((p.y + q.y) / 2 - 5).toFixed(1) + '" text-anchor="middle" font-size="11" fill="#0055b3" font-weight="700">' + esc(e.label) + '</text>';
     });
-
-    (g.ai_memory_edges || []).forEach(function (e) {
-      var pa = aiPos[e.ai], pm = memPos[e.memory_id];
-      if (!pa || !pm) return;
-      var dash = e.measured ? '' : ' stroke-dasharray="2 3"';
-      svg += '<line x1="' + pa.x.toFixed(1) + '" y1="' + pa.y.toFixed(1) + '" x2="' + pm.x.toFixed(1) + '" y2="' + pm.y.toFixed(1) +
-        '" stroke="#d1d1d6" stroke-width="1"' + dash + ' />';
-    });
-
     mems.forEach(function (m) {
-      var p = memPos[m.id];
-      var r = 6.5 + Math.min(5, m.ai_count || 0) * 2.4;
-      var fill = FIELD_COLOR[m.field] || '#6e6e73';
-      svg += '<g><circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + r.toFixed(1) + '" fill="' + fill + '" stroke="#fff" stroke-width="2">' +
-        '<title>' + esc(m.id + ' (' + m.field + ') ' + m.summary + ' / 使用AI数:' + m.ai_count) + '</title></circle>' +
+      (m.used_in || []).forEach(function (c) { if (chatPos[c]) svg += line(chatPos[c], memPos[m.id], 'stroke="#d1d1d6" stroke-width="1"'); });
+      if (chatPos[m.unit_id] && (m.used_in || []).indexOf(m.unit_id) < 0) svg += line(chatPos[m.unit_id], memPos[m.id], 'stroke="#d1d1d6" stroke-width="1" stroke-dasharray="2 3"');
+    });
+    mems.forEach(function (m) {
+      var p = memPos[m.id], n = (m.used_in || []).length, r = 6.5 + Math.min(5, n) * 2.4;
+      svg += '<g' + (m.past ? ' opacity="0.45"' : '') + '><circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + r.toFixed(1) + '" fill="' + (FIELD_COLOR[m.field] || '#6e6e73') + '" stroke="#fff" stroke-width="2">' +
+        '<title>' + esc(m.id + ' (' + m.field + ') ' + m.summary + ' / 使ったサイドチャット:' + n + (m.past ? ' / 過去の記憶' : '')) + '</title></circle>' +
         '<text x="' + p.x.toFixed(1) + '" y="' + (p.y + r + 12).toFixed(1) + '" text-anchor="middle" font-size="10" fill="#48484a" font-weight="600">' + esc(m.id) + '</text></g>';
     });
-
-    ais.forEach(function (a) {
-      var p = aiPos[a.id];
-      svg += '<g filter="url(#wkNodeShadow)"><circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="23" fill="#1d1d1f" stroke="#fff" stroke-width="2.2">' +
-        '<title>' + esc(a.name + ' / 所属単位:' + (a.units || []).length) + '</title></circle>' +
-        '<text x="' + p.x.toFixed(1) + '" y="' + (p.y + 4).toFixed(1) + '" text-anchor="middle" font-size="11" fill="#fff" font-weight="700">' + esc(a.name.slice(0, 6)) + '</text></g>';
+    chats.forEach(function (c) {
+      var p = chatPos[c.id];
+      svg += '<g><circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="11" fill="#1d1d1f" stroke="#fff" stroke-width="2.2">' +
+        '<title>' + esc(c.name + ' / 書いた記憶:' + c.written + ' / 使った記憶:' + c.used.length) + '</title></circle>' +
+        '<text x="' + p.x.toFixed(1) + '" y="' + (p.y < cy ? p.y - 17 : p.y + 25).toFixed(1) + '" text-anchor="middle" font-size="11" fill="#1d1d1f" font-weight="700">' + esc(c.name.length > 10 ? c.name.slice(0, 9) + '…' : c.name) + '</text></g>';
     });
     svg += '</svg>';
 
     var legend = '<div class="wk-legend">' +
-      '<span><b>大きい点</b>＝AI</span><span><b>小さい点</b>＝記憶（大きさ＝使用AI数）</span>' +
-      '<span><b>実線</b>＝強さS</span><span><b>点線</b>＝配布関係（未計測）</span>' +
+      '<span><b>大きい点</b>＝サイドチャット</span><span><b>小さい点</b>＝記憶（大きさ＝使ったサイドチャットの数）</span>' +
+      '<span><b>実線</b>＝強さS</span><span><b>点線</b>＝片方で書いた記憶をもう片方が使った組</span>' +
       FIELDS.map(function (f) { return '<span><i class="wk-fdot" style="background:' + FIELD_COLOR[f] + '"></i>' + esc(f) + '</span>'; }).join('') +
     '</div>';
-
-    var edgeRows = (g.ai_edges || []).slice(0, 12).map(function (e) {
-      return '<tr><td>' + esc(e.a + ' × ' + e.b) + '</td><td>' + (e.measured ? '<b>' + esc(e.label) + '</b>' : '<span class="muted">未計測</span>') + '</td></tr>';
+    var rows = edges.slice().sort(function (x, y) { return (y.strength || 0) - (x.strength || 0); }).slice(0, 12).map(function (e) {
+      return '<tr><td>' + esc((names[e.a] || e.a) + ' × ' + (names[e.b] || e.b)) + '</td><td>' + (e.measured ? '<b>' + esc(e.label) + '</b>' : '<span class="muted">' + esc(e.label) + '</span>') + '</td></tr>';
     }).join('');
-
     return '<div class="wk-graph-status">' + esc(g.summary_label || (g.measured ? '計測済み' : '未計測')) + '</div>' +
       '<div class="wk-svg-wrap">' + svg + '</div>' + legend +
-      (edgeRows ? '<table class="wk-table"><thead><tr><th>AIペア</th><th>共有の強さ S</th></tr></thead><tbody>' + edgeRows + '</tbody></table>' : '');
+      (rows ? '<table class="wk-table"><thead><tr><th>サイドチャットの組</th><th>共有の強さ S</th></tr></thead><tbody>' + rows + '</tbody></table>' : '');
   }
 
   function recordsViewHtml() {
     var rec = state.records;
     var h = '<div class="wk-records" id="wkRecordsView">';
-    h += '<section class="wk-card"><h3 class="wk-card-h">2D記憶共有グラフ</h3>' + memoryGraphHtml(state.graph) + '</section>';
+    h += '<section class="wk-card"><h3 class="wk-card-h">サイドチャットどうしの記憶共有</h3>' + memoryGraphHtml(state.graph) + '</section>';
 
     h += '<section class="wk-card"><h3 class="wk-card-h">履歴（完了・却下・停止）</h3>';
     var filters = [

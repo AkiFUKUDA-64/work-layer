@@ -531,7 +531,7 @@ function wkNext(params, ai) {
         wkWriteProgressFile_(st, u.id);
       }
 
-      var mems = wkRelatedMemories_(st, u.id, u['分野'], WK_MEMORY_ATTACH_MAX);
+      var mems = wkRelatedMemories_(st, u.id, u['分野'], WK_MEMORY_ATTACH_MAX, r['本文']);
       var prog = wkReadProgressFile_(st, u.id);
       items.push({
         id: r.id,
@@ -606,6 +606,7 @@ function wkReport(params, ai) {
       throw wkErr_('UNIT_STOPPED', '単位が停止中のため報告を受け付けられません');
     }
 
+    candidates.forEach(function (c) { wkCheckCandidateFacts_(st, c && c.facts); });
     // 記憶idは書く前に全件を検証し、同日・同じ依頼の再報告は重ねて数えない
     var used = wkRecordMemoryUse_(st, usedMems, ai, reqId);
     var validMems = used.valid;

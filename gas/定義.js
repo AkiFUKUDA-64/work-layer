@@ -64,7 +64,7 @@ var WK_OWNER_ACTIONS = [
 ];
 var WK_AI_ACTIONS = [
   'wk_next', 'wk_report', 'wk_verify', 'wk_route',
-  'wk_memory', 'wk_propose', 'wk_recall', 'wk_gate', 'wk_claim', 'wk_missing'
+  'wk_memory', 'wk_propose', 'wk_recall', 'wk_fact', 'wk_memory_search', 'wk_memory_check', 'wk_gate', 'wk_claim', 'wk_missing'
 ];
 
 var WK_AI_PROP_ALIASES = {
