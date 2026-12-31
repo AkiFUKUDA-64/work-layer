@@ -59,7 +59,7 @@
 | `worker/src/index.js` | 入口（API・WebSocket・移行用・許可画面の検査） |
 | `worker/src/ledger.js` | Durable Object（確定→配信→通知→予約起動） |
 | `worker/src/engine.js` / `store.js` | 1操作＝1トランザクション、受領記録（再送の二重実行防止）、差分の生成／SQLite保存 |
-| `worker/tools/受信待ち.mjs` | AI側の常駐受信の見本 |
+| `worker/tools/work_layer_ws.py` | 見張り（AI側）の常駐接続。追加インストール不要 |
 
 ### ドキュメント・試験
 - `docs/管理API連携とセットアップ手順.md`: 新規GASセットアップ、管理API側への最小連携追記、テストデプロイ条件、1手順ロールバック手順
@@ -86,6 +86,7 @@ Cloudflare版（Node 22.13以降。先に `cd worker && npm ci`）：
 WK_BACKEND=worker node tests/work_layer_test.js   # GAS版と同じ試験をCloudflare版へ
 node tests/worker_engine_test.js                  # 受領・差分・移行・照合・書き戻し
 node tests/worker_e2e_test.js                     # 実行環境workerd＋実Chrome
+node tests/ai_wait_test.js                        # 送信→担当AIの考え中表示（見張りの部品つき）
 node tests/bench_compare.js                       # 移行前後の速さの比較（数分）
 ```
 

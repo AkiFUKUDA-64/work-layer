@@ -1,5 +1,5 @@
 // Cloudflare版の即時同期（WebSocket）。サーバーで状態が確定した瞬間に差分が届く。定期確認はしない。
-// ・接続直後に全体像（snapshot）、以後は差分（patch）を受け取る。切れても再接続時の全体像で必ず追いつく
+// ・接続直後に全体像（snapshot）、以後は差分（patch、同時のものは batch）を受け取る。切れても再接続時の全体像で必ず追いつく
 // ・鍵はURLに載せず、接続後の最初のメッセージで送る
 // ・切断中だけ、保険として数秒ごとの読み直しを App 側へ頼む（onFallback）
 (function () {
@@ -53,7 +53,8 @@
       var m;
       try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (m.type === 'snapshot') { tries = 0; setLive(true); }
-      if (cb.onMessage) cb.onMessage(m);
+      // 同時に確定した変化は1通にまとめて届く
+      (m.type === 'batch' ? m.messages : [m]).forEach(function (x) { if (cb.onMessage) cb.onMessage(x); });
     };
     sock.onclose = function (ev) {
       if (ev.code === 4401) {

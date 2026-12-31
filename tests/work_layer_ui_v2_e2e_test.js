@@ -235,7 +235,7 @@ function startServer(mock) {
       let data = fs.readFileSync(fp);
       if (p === '/config.js') {
         data = Buffer.from(data.toString('utf8')
-          .replace(/API_URL:\s*'[^']+'/, "API_URL: '/__api'")
+          .replace(/BACKEND: '\w+'/, "BACKEND: 'gas'").replace(/API_URL:\s*'[^']+'/, "API_URL: '/__api'")
           .replace(/RELAY_URL:\s*'[^']*'/, "RELAY_URL: '/__relay'")
           .replace(/EVENTS_POLL_MS:\s*\d+/, 'EVENTS_POLL_MS: 60000'));
       } else if (p === '/index.html') {

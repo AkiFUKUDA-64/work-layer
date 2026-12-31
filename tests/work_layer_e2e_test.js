@@ -274,7 +274,7 @@ function startServer(backend) {
       if (!fp.startsWith(WEB) || !fs.existsSync(fp)) { res.writeHead(404); res.end('not found'); return; }
       let data = fs.readFileSync(fp);
       if (p === '/config.js') {
-        data = Buffer.from(data.toString('utf8').replace(/API_URL:\s*'[^']+'/, "API_URL: '/__api'").replace(/RELAY_URL:\s*'[^']*'/, "RELAY_URL: ''"));
+        data = Buffer.from(data.toString('utf8').replace(/BACKEND: '\w+'/, "BACKEND: 'gas'").replace(/API_URL:\s*'[^']+'/, "API_URL: '/__api'").replace(/RELAY_URL:\s*'[^']*'/, "RELAY_URL: ''"));
       } else if (p === '/index.html') {
         data = Buffer.from(data.toString('utf8')
           .replace(/<script src="https:\/\/accounts\.google\.com\/gsi\/client"[^>]*><\/script>/, '')
@@ -469,7 +469,7 @@ async function waitFor(fn, timeoutMs) {
       await waitFor(() => chrome.evalJs(`!!document.getElementById('wkOwnerConfirmDoneBtn') && document.getElementById('wkOwnerConfirmDoneBtn').dataset.rid === '${rid}' && !document.getElementById('wkDecisionBox').textContent.includes('有効期限切れ')`));
       await chrome.evalJs(`document.getElementById('wkOwnerConfirmDoneBtn').click();`);
       await waitFor(() => chrome.evalJs(`!document.getElementById('wkOwnerConfirmDoneBtn')`));
-      assert.ok(backend.workCalls.some((c) => c.action === 'wk_done' && c.params.request_id === rid));
+      await waitFor(() => backend.workCalls.some((c) => c.action === 'wk_done' && c.params.request_id === rid)); // 画面は先に変わるので到着を待つ
     }
 
     // 承認後改ざん send カードの詳細ペイン表示：改ざん検知表示＆実行済みボタン非表示＆再作業戻しボタンあり
