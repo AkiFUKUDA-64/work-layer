@@ -87,7 +87,19 @@
   function running(r) { return !!(r && r.chat && r.chat.state !== 'idle'); }
   function needsOwner(r) { return (r.chat && r.chat.state === 'ask') || (r.pending_gate && !r.pending_gate.expired && !r.pending_gate.tampered) || (r.approved_gate && r.approved_gate.kind !== 'deploy'); }
   function agentOf(ai) { return agents.agents.find(function (a) { return a.ai === ai; }); }
-  function ready(ai) { var a = agentOf(ai); return !!(agents.online && a && a.ready); }
+  function seat(ai) { return (home && home.ai_seats && home.ai_seats[ai]) || { label: ai }; }
+  function ready(ai) { var a = agentOf(ai); return !!(a && a.ready && (agents.online || a.via)); }
+  function viaOf(ai) { var a = agentOf(ai); return a && a.ready && a.via || ''; }
+
+  /** アプリの待機。渡し済み（given）の依頼に返事が無いまま次を待っているなら、手で開いてもらう */
+  function waitOf(ai) { var a = agentOf(ai); return a && a.wait && a.wait.until > Date.now() ? a.wait : null; }
+  function waitText(r) {
+    var w = waitOf(r.assignee), v = lastText(r.id).at(-1);
+    if (!w || !v) return '';
+    var given = w.given[r.id] === String(v.seq);
+    if (w.state === 'taken') return given ? 'が考え中' : 'は前の依頼に回答中';
+    return given ? '' : 'が受け取り中（最長30秒ほど）';
+  }
 
   function stateOf(r) {
     if (r.chat && r.chat.state === 'ask') return ['need', '許可待ち'];
@@ -95,7 +107,7 @@
     if (r.approved_gate && r.approved_gate.kind !== 'deploy') return ['need', '実行待ち'];
     if (r.status === '停止') return ['bad', '停止'];
     if (running(r)) return ['run', '作業中'];
-    if (r.chat && r.status !== 'あなた待ち' && r.status !== '完了') return ['', '開始待ち'];
+    if (r.chat && r.status !== 'あなた待ち' && r.status !== '完了') return ['', viaOf(r.assignee) ? '返事待ち' : '開始待ち'];
     if (r.chat && r.status === 'あなた待ち' && r.id !== cur && seen[r.id] !== r.updated_at) return ['new', '返答あり'];
     return ['', ago(r.updated_at)];
   }
@@ -134,7 +146,7 @@
     if (word) return el('div', { cls: 'note', text: word + ': ' + firstLine(m.text) });
     var b = function (label, decision, cls) { return el('button', { type: 'button', cls: 'btn ' + (cls || ''), disabled: busy.has(m.id), 'data-ask': decision, text: label, onclick: function () { act(m.id, 'wk_chat_answer', { message_id: m.id, decision: decision }); } }); };
     return el('section', { cls: 'card', 'aria-label': '操作の許可' }, [
-      el('h4', { text: m.who + ' が許可を求めています: ' + m.data.title }), el('pre', { text: m.text }),
+      el('h4', { text: seat(m.who).label + ' が許可を求めています: ' + m.data.title }), el('pre', { text: m.text }),
       el('div', { cls: 'acts' }, [b('1回だけ許可', 'allow', 'primary'), m.data.signature && b('この会話では許可（' + m.data.signature.replace(/^コマンド: /, '') + '）', 'allow_thread'), b('断る', 'deny', 'danger')])
     ]);
   }
@@ -189,7 +201,7 @@
       ]); }));
       steps = [];
     };
-    var speaker = function (name) { if (name !== who) { kids.push(part('who' + kids.length + name, '', function () { return el('div', { cls: 'who', text: name }); })); who = name; } };
+    var speaker = function (name) { if (name !== who) { kids.push(part('who' + kids.length + name, '', function () { return el('div', { cls: 'who', text: seat(name).label }); })); who = name; } };
     (t ? [...t.msgs.values()].sort(function (a, b) { return a.seq - b.seq; }) : []).forEach(function (m) {
       if (m.kind === 'step') { steps.push(m); return; }
       if (m.kind === 'note' && m.data.end === 'done' && !m.text) { flush(); if (Date.parse(m.at) - Date.parse(m.data.started_at) >= 5000) kids.push(el('div', { cls: 'note', text: took(m.data.started_at, m.at) + 'で終了' })); return; }
@@ -205,18 +217,56 @@
     writing.forEach(function (p) { speaker(p.who); kids.push(markdown(p.text)); });
     mineWaiting.forEach(function (s) { kids.push(el('div', { cls: 'mine wait', text: s.text })); });
     if (r && r.chat && r.chat.state !== 'ask' && !writing.length) {
-      if (running(r)) kids.push(el('div', { cls: 'think', id: 'think', text: r.chat.ai + (r.status === '振り分け待ち' ? 'が担当を考え中' : 'が考え中') }));
-      else if (r.status === '作業中' || r.status === '確認中' || r.status === '振り分け待ち') kids.push(el('div', { cls: 'note', text: waitReason(r) }));
+      if (running(r)) kids.push(el('div', { cls: 'think', id: 'think', text: seat(r.chat.ai).label + (r.status === '振り分け待ち' ? 'が担当を考え中' : 'が考え中') }));
+      else if (r.status === '作業中' || r.status === '確認中' || r.status === '振り分け待ち') kids.push(viaOf(r.assignee) === 'app' && waitText(r) ? el('div', { cls: 'think', id: 'think', text: seat(r.assignee).label + waitText(r) }) : viaOf(r.assignee) === 'app' ? part('app' + r.id, r.assignee + lastText(r.id).length, function () { return appCard(r); }) : el('div', { cls: 'note', text: waitReason(r) }));
     } else if (!cur && mineWaiting.length) kids.push(el('div', { cls: 'think', text: '送信中' }));
     if (r && !r.chat && r.status !== '完了') kids.push(el('div', { cls: 'note', text: '以前の画面で作った依頼です。メッセージを送ると、ここから会話で続けられます。' }));
     place(box, kids);
     if (stick) sc.scrollTop = sc.scrollHeight;
   }
+  // Claude席・Gemini席: 本人のアプリが答える。返答はコネクタで直接届くか、本人が貼り付ける。送信は本人が押す（アプリの自動操作はしない）
+  var APP = {
+    Claude: function (q) { return [['app', 'Claudeアプリで開く', 'claude://claude.ai/new?q=' + q], ['web', 'ブラウザで開く', 'https://claude.ai/new?q=' + q]]; },
+    Gemini: function () { return [['copy', '依頼をコピーしてGeminiを開く', 'https://gemini.google.com/app']]; }
+  };
+  function lastText(id) { return [...thread(id).msgs.values()].filter(function (m) { return m.kind === 'text'; }).sort(function (a, b) { return a.seq - b.seq; }); }
+  function askFor(r) { return '作業層コネクタの work_inbox で依頼 ' + r.id + ' を受け取り、答えを work_reply で返してください。'; }
+  function fullAsk(r) {
+    return askFor(r) + 'コネクタが使えないときは、次の会話の最後の発言への答えだけを、ここに書いてください。\n\n'
+      + lastText(r.id).map(function (m) { return '【' + (m.role === 'owner' ? '本人' : seat(m.who).label) + '】\n' + m.text; }).join('\n\n');
+  }
+  function copy(text, says) {
+    var done = function (ok) { says.textContent = ok ? 'コピーしました。アプリに貼り付けて送信してください。' : 'コピーできませんでした。下の「依頼の全文」を選んでコピーしてください。'; };
+    try { navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); }); } catch (e) { done(false); }
+  }
+  function appCard(r) {
+    var ver = lastText(r.id).at(-1), key = 'paste' + r.id, name = r.assignee, text = fullAsk(r);
+    var q = askFor(r) + (name === 'Claude' ? '返したら work_wait を呼んで次の依頼を待ち、届くたびに同じように答えて、また work_wait を呼んでください。私が止めるまで続けてください。' : '');
+    var says = el('p', { cls: 'says', role: 'status' });
+    var box = el('textarea', { rows: 4, 'data-paste': 'text', 'aria-label': name + 'の返答', placeholder: name + 'の返答をここに貼り付け' });
+    return el('section', { cls: 'card', 'aria-label': name + 'アプリで答える' }, [
+      el('h4', { text: seat(name).label + 'は、' + name + 'アプリが答えます' }),
+      el('p', { text: name === 'Gemini' ? '開いて貼り付け、送信すると、返答がこの会話に届きます。' : '開いて送信すると、返答がこの会話に届きます。その会話を待機させておけば、次からは開かなくても自動で受け取ります。' }),
+      el('div', { cls: 'acts' }, APP[name](encodeURIComponent(q)).map(function (b, i) {
+        return el('a', { cls: 'btn' + (i ? '' : ' primary'), 'data-app': b[0], href: b[2], target: b[0] === 'app' ? null : '_blank', rel: 'noopener noreferrer', text: b[1], onclick: b[0] === 'copy' ? function () { copy(text, says); } : function () {} });
+      })), says,
+      el('details', {}, [
+        el('summary', { text: '返答が届かないとき（コネクタを使わない）' }),
+        el('p', { text: '依頼の全文をアプリに貼り付け、返答をここに戻します。' }),
+        el('pre', { text: text }),
+        el('div', { cls: 'acts' }, [el('button', { type: 'button', cls: 'btn', 'data-app': 'full', text: '依頼の全文をコピー', onclick: function () { copy(text, says); } })]),
+        box,
+        el('div', { cls: 'acts' }, [el('button', { type: 'button', cls: 'btn', 'data-paste': 'send', text: 'この返答を載せる', onclick: function () { if (box.value.trim()) act(key, 'wk_chat_paste', { request_id: r.id, version: String(ver ? ver.seq : ''), text: box.value }); } })])
+      ])
+    ]);
+  }
   function waitReason(r) {
     var a = agentOf(r.assignee);
-    if (!agents.online) return '受け取りました。PCの常駐サーバーがつながると始まります。';
-    if (!a) return r.assignee + ' はPCの常駐サーバーに設定されていません。別のAIを選んで送ってください。';
-    return a.ready ? '開始します' : r.assignee + ' を起動できません（' + a.note + '）。別のAIを選んで送ってください。';
+    if (viaOf(r.assignee)) return '受け取りました。' + seat(r.assignee).label + 'の返事を待っています（掲示板経由）。急ぐときは、担当を選んで送ってください。';
+    if (!agents.online && !(a && a.via)) return '受け取りました。PCの常駐サーバーがつながると始まります。';
+    var name = seat(r.assignee).label;
+    if (!a || !a.ready) return name + ' は今使えません' + (a && a.note ? '（' + a.note + '）' : '（常駐サーバーに設定がありません）') + '。別の担当では代用していません。変える場合は、担当を選んで送ってください。';
+    return '開始します';
   }
 
   // ---------- 入力欄 ----------
@@ -241,10 +291,13 @@
     if (!u) return;
     var names = u.assignees.slice();
     if (u.id === 'u_stock' && names.indexOf('Claude') < 0) names.push('Claude');
-    var want = !force && $('aiSel').dataset.for === cur + u.id ? $('aiSel').value : r && r.chat ? r.chat.ai : pick[u.id];
-    if (want === undefined || (want && names.indexOf(want) < 0)) want = names.find(ready) || names[0];
-    var opts = names.map(function (n) { return { value: n, label: n + (ready(n) ? '' : '（未接続）') }; });
-    if (names.length > 1) opts.unshift({ value: '', label: 'おまかせ' + (ready('ムニン') ? '' : '（未接続）') });
+    var want = !force && $('aiSel').dataset.for === cur + u.id ? $('aiSel').value : r && r.chat ? (seat(r.chat.ai).code_only || r.chat.ai === 'ムニン' ? '' : r.chat.ai) : undefined; // 新しい会話は「おまかせ」。Geminiなどの使用量を、選び直さないまま使い続けない
+    if (want === undefined || (want && names.indexOf(want) < 0)) want = names.length > 1 ? '' : names[0];
+    var opts = names.map(function (n) {
+      var s = seat(n), a = agentOf(n);
+      return { group: s.code_only ? 'コード制作' : '調査・文案・相談', value: n, label: s.label + (ready(n) ? (a.launch ? ' — ' + a.launch + (waitOf(n) ? '（待機中）' : '') : '') : agents.online || (a && a.note) ? '（使えません）' : '（未接続）') };
+    }).sort(function (a, b) { return (a.group === 'コード制作' ? 0 : 1) - (b.group === 'コード制作' ? 0 : 1); });
+    if (names.length > 1) opts.unshift({ value: '', label: 'おまかせ' + (ready('ムニン') ? '' : '（使えません）') });
     fill($('aiSel'), want, opts);
     $('aiSel').dataset.for = cur + u.id;
   }
@@ -252,6 +305,7 @@
     $('unitSel').hidden = !!cur;
     fill($('unitSel'), $('unitSel').value || pick.unit || 'u_work_layer', [...units.values()].map(function (u) { return { group: u.field, value: u.id, label: u.name + (u.status === '停止' ? '（停止中）' : '') }; }));
     drawAi();
+    var used = agentOf($('aiSel').value); $('limits').textContent = used && used.limits || '';
     var stop = running(r) && !$('input').value.trim(), b = $('sendBtn');
     if (b.dataset.mode !== (stop ? 'stop' : 'send')) {
       b.dataset.mode = stop ? 'stop' : 'send';
@@ -260,7 +314,7 @@
       b.querySelector('path').setAttribute('d', stop ? 'M7 7h10v10H7z' : 'M12 19V5M5 12l7-7 7 7');
     }
     b.disabled = busy.has('stop' + cur) || (!stop && !$('input').value.trim());
-    $('input').placeholder = running(r) ? '追記すると、今の作業の後に続けます' : 'メッセージを入力';
+    $('input').placeholder = seat($('aiSel').value).code_only ? '作る・直すコードの内容を書いてください（' + seat($('aiSel').value).label + 'はコード制作専用）' : running(r) ? '追記すると、今の作業の後に続けます' : 'メッセージを入力';
   }
   function drawBanner(r) {
     var b = $('banner'), u = unitNow(), gs = home.global_stop;
@@ -268,7 +322,7 @@
     if (errorText) show(errorText, true, '閉じる', function () { errorText = ''; draw(); });
     else if (gs.active) show('すべて停止中です' + (gs.reason ? '（' + gs.reason + '）' : ''), true, '再開する', function () { act('resume', 'wk_resume', { all: true }); });
     else if (u && u.status === '停止') show('「' + u.name + '」は停止中です' + (u.stop_reason ? '（' + u.stop_reason + '）' : ''), true, '再開する', function () { act('resume', 'wk_resume', { unit_id: u.id }); });
-    else if (live && !agents.online) show('PCの常駐サーバーがつながっていません。送った分は、つながると始まります。');
+    else if (live && !agents.online && !(r && viaOf(r.assignee))) show('PCの常駐サーバーがつながっていません。送った分は、つながると始まります。');
     else b.hidden = true;
   }
 
@@ -301,6 +355,7 @@
     $('input').value = drafts[cur] || '';
     $('aiSel').dataset.for = '-';
     $('appView').dataset.view = 'chat';
+    window.MemoryView.close();
     $('menu').open = false;
     history.replaceState(null, '', cur ? '#' + cur : location.pathname + location.search);
     if (cur) load(cur);
@@ -326,7 +381,8 @@
     sending.push(s);
     input.value = ''; drafts[cur] = ''; errorText = '';
     if (!cur) pick.unit = u.id;
-    pick[u.id] = ai; write(PICK, pick);
+    if (seat(ai).code_only) $('aiSel').dataset.for = '-'; // 送るたびに選択を戻す
+    write(PICK, pick);
     resize(); draw();
     $('scroll').scrollTop = $('scroll').scrollHeight;
     window.api('wk_chat_send', cur ? { request_id: cur, ai: ai, text: text } : { unit_id: u.id, ai: ai, text: text }).then(function (d) {
@@ -368,7 +424,8 @@
       var t = thread(m.message.request_id);
       if (!t.msgs.has(m.message.id)) t.partial.set(m.message.id, m.message);
       if (m.message.request_id !== cur) return;
-    } else if (m.type === 'agents') agents = m;
+    } else if (m.type === 'agents') { agents = m; m.agents.forEach(function (a) { if (a.wait) a.wait.until = Date.now() + a.wait.left_ms; }); }
+    if (m.type === 'patch') window.MemoryView.changed();
     draw();
   }
 
@@ -377,7 +434,7 @@
     showLogin: function (note) {
       window.WorkLive.stop();
       home = null; reqs.clear(); threads.clear(); sending = []; drafts = {}; cur = '';
-      $('timeline').replaceChildren(); $('list').replaceChildren(); $('input').value = '';
+      window.MemoryView.close(); $('timeline').replaceChildren(); $('list').replaceChildren(); $('input').value = '';
       $('appView').hidden = true; $('loginView').hidden = false;
       $('loginNote').textContent = note || ''; $('loginNote').hidden = !note;
     },
@@ -395,9 +452,11 @@
     }
   };
 
+  $('memBtn').addEventListener('click', function () { drafts[cur] = $('input').value; $('appView').dataset.view = 'chat'; window.MemoryView.open({ seat: seat, el: el, unitName: function (id) { var u = units.get(id); return u ? u.name : id; }, back: function () { window.MemoryView.close(); $('appView').dataset.view = 'list'; }, failed: failed }); });
   $('newBtn').addEventListener('click', function () { select(''); });
   $('backBtn').addEventListener('click', function () { drafts[cur] = $('input').value; $('appView').dataset.view = 'list'; });
   $('search').addEventListener('input', drawList);
+  $('aiSel').addEventListener('change', draw);
   $('unitSel').addEventListener('change', function () { drawAi(true); draw(); });
   $('input').addEventListener('input', function () { resize(); draw(); });
   $('input').addEventListener('keydown', function (e) {
@@ -415,7 +474,7 @@
   document.addEventListener('click', function (e) { if (!$('menu').contains(e.target)) $('menu').open = false; });
   document.addEventListener('visibilitychange', draw);
   window.addEventListener('resize', resize);
-  setInterval(function () { if (!document.hidden && home) drawList(); }, 60000);
+  setInterval(function () { if (!document.hidden && home) draw(); }, 30000);
 
   window.Auth.init();
   App.start();

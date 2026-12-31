@@ -52,12 +52,15 @@ function wkHome(params) {
 function wkCheckOverdueRouting_(ss) { return P.run.projecting ? [] : gas_wkCheckOverdueRouting_(ss); }
 
 function wkNext(params, ai) {
-  // 会話は常駐サーバーだけが起動する。従来の受け箱からも始めると二重に作業するため渡さない
-  if (P.chat && P.chat.threads.has(String((params && params.request_id) || '').trim())) throw wkErr_('CHAT_THREAD', 'この依頼は常駐サーバーが直接起動します');
+  // 会話は常駐サーバーだけが起動する。従来の受け箱からも始めると二重に作業するため渡さない（掲示板で呼ぶ席だけは渡す）
+  var board = wkSeat_(ai).via === 'board';
+  if (P.chat && !board && P.chat.threads.has(String((params && params.request_id) || '').trim())) throw wkErr_('CHAT_THREAD', 'この依頼は常駐サーバーが直接起動します');
   var res = gas_wkNext(params, ai);
-  res.items = (res.items || []).filter(function (it) { return !P.chat || !P.chat.threads.has(it.id); });
+  res.items = (res.items || []).filter(function (it) { return !P.chat || !P.chat.threads.has(it.id) || (board && !P.chat.runOf(it.id)); }); // 直接動かしている最中の会話は渡さない
   var st = wkStorage_();
   (res.items || []).forEach(function (it) {
+    var talk = P.chat ? P.chat.boardBody(it.id) : '';
+    if (talk) { it.body = talk; it.chat = true; it.version = P.chat.version(it.id); it.reply_note = it.status === '作業中' ? '会話の返答は wk_reply に request_id・version・text を渡す' : ''; }
     it.progress_md = wkReadProgressFile_(st, it.unit_id).content;
     P.store.markReceived(it.id, ai, wkNowIso_());
   });
@@ -65,11 +68,16 @@ function wkNext(params, ai) {
 }
 
 // ---------- 追加: 作業中の進捗報告（状態・担当・更新時刻は変えない。停滞判定や30分超判定を延ばさないため） ----------
-WK_AI_ACTIONS.push('wk_progress');
-WK_OWNER_ACTIONS.push('wk_chat_send', 'wk_chat_stop', 'wk_chat_answer', 'wk_chat_open');
+WK_AI_ACTIONS.push('wk_progress', 'wk_inbox', 'wk_reply');
+WK_OWNER_ACTIONS.push('wk_chat_send', 'wk_chat_stop', 'wk_chat_answer', 'wk_chat_open', 'wk_chat_paste');
 
 function wkDispatchAi_(action, params, ai) {
   if (action === 'wk_progress') return wkProgress(params, ai);
+  // 常駐サーバーを通らない席だけが使う（会話の受け取りと返答）
+  if (action === 'wk_inbox' || action === 'wk_reply') {
+    if (!wkSeat_(ai).via) throw wkErr_('FORBIDDEN_ROLE', 'この席では使えません');
+    return action === 'wk_inbox' ? P.chat.inbox(ai) : P.chat.reply(params || {}, ai);
+  }
   return gas_wkDispatchAi_(action, params, ai);
 }
 

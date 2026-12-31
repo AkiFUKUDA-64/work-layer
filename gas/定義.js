@@ -34,6 +34,8 @@ var WK_STALLED_MS = 24 * 3600 * 1000;
 var WK_OVERDUE_ROUTE_MS = 30 * 60 * 1000;
 var WK_SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
 var WK_MEMORY_ATTACH_MAX = 10;
+var WK_CANDIDATE_NAME = '候補.md';   // 各AIが出した記憶の候補。採否はムニンが決める
+var WK_CANDIDATE_MAX = 200;
 var WK_HALF_LIFE_DAYS = 14;
 var WK_OVERDUE_MAX_ENTRIES = 100;
 
@@ -57,12 +59,12 @@ var WK_GATE_KIND_LABEL = {
 
 var WK_OWNER_ACTIONS = [
   'wk_home', 'wk_unit', 'wk_submit', 'wk_assign', 'wk_decide',
-  'wk_done', 'wk_stop', 'wk_resume', 'wk_graph', 'wk_records',
+  'wk_done', 'wk_stop', 'wk_resume', 'wk_graph', 'wk_records', 'wk_memory_open',
   'wk_bridge_ops', 'wk_bridge_rules', 'wk_bridge_rule_decide'
 ];
 var WK_AI_ACTIONS = [
   'wk_next', 'wk_report', 'wk_verify', 'wk_route',
-  'wk_memory', 'wk_gate', 'wk_claim', 'wk_missing'
+  'wk_memory', 'wk_propose', 'wk_recall', 'wk_gate', 'wk_claim', 'wk_missing'
 ];
 
 var WK_AI_PROP_ALIASES = {
@@ -74,6 +76,22 @@ var WK_AI_PROP_ALIASES = {
   'Antigravity': ['WORK_KEY_ANTIGRAVITY', 'WORK_KEY_Antigravity'],
   'Grok': ['WORK_KEY_GROK', 'WORK_KEY_Grok']
 };
+
+// 席の区別。どの席として頼んだかで、減る使用量が決まる。Claude席とClaude Code、Gemini席とAntigravityは互いに代用しない。
+// code_only: コード制作だけに使う。動くのは、本人が名指ししたときか、ムニンがコード制作と判断して振り分けたときだけ。
+// as_is: Gemini／Claudeとしての仕事（調査・文案・相談など）をする席。使えないときは代用せず、使えないと表示する。
+// pair: コード制作の席がいる単位に必ず加える相手の席（wkParseAssignees_）。
+// via: 常駐サーバーから起動しない席。board = 掲示板で呼ぶ（別アカウントのMuse）、app = 本人のアプリ（Claude・Gemini）が答える
+var WK_AI_SEATS = {
+  'ムニン': { label: 'ムニン', via: 'board', role: '振り分けと相談' },
+  'フギン': { label: 'フギン', role: '実行と検証' },
+  'Claude': { label: 'Claude席', via: 'app', as_is: true, role: 'Claudeとしての調査・文案・相談' },
+  'Claude Code': { label: 'Claude Code', code_only: true, pair: 'Claude', role: 'コード制作専用' },
+  'Gemini': { label: 'Gemini席', via: 'app', as_is: true, role: 'Geminiとしての調査・文案・相談' },
+  'Antigravity': { label: 'Antigravity', code_only: true, pair: 'Gemini', role: 'コード制作専用' },
+  'Grok': { label: 'Grok Build（無料枠）', role: '調べものと相談' }
+};
+function wkSeat_(ai) { return WK_AI_SEATS[ai] || { label: String(ai || ''), role: '' }; }
 
 var WK_SHEET_SCHEMAS = {
   '単位': ['id', '分野', '名前', '担当', '状態', '停止理由'],
@@ -190,10 +208,14 @@ function wkSanitizeCell_(v) {
 }
 
 function wkParseAssignees_(v) {
-  if (Array.isArray(v)) {
-    return v.map(function (x) { return String(x || '').trim(); }).filter(Boolean);
-  }
-  return String(v || '').split(/[,、・]/).map(function (x) { return x.trim(); }).filter(Boolean);
+  var list = (Array.isArray(v) ? v : String(v || '').split(/[,、・]/)).map(function (x) { return String(x || '').trim(); }).filter(Boolean);
+  var out = [];
+  list.forEach(function (a) {
+    var pair = wkSeat_(a).pair;
+    if (pair && list.indexOf(pair) < 0) out.push(pair);
+    out.push(a);
+  });
+  return out;
 }
 
 function wkFormatAssignees_(list) {

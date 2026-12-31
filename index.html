@@ -14,13 +14,14 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/chat.css?v=6">
+  <link rel="stylesheet" href="css/chat.css?v=7">
   <script src="https://accounts.google.com/gsi/client" async></script>
-  <script src="config.js?v=6"></script>
-  <script src="js/api.js?v=6"></script>
-  <script src="js/live.js?v=6"></script>
-  <script src="js/auth.js?v=6"></script>
-  <script src="js/chat.js?v=6" defer></script>
+  <script src="config.js?v=7"></script>
+  <script src="js/api.js?v=7"></script>
+  <script src="js/live.js?v=7"></script>
+  <script src="js/auth.js?v=7"></script>
+  <script src="js/memory.js?v=7" defer></script>
+  <script src="js/chat.js?v=7" defer></script>
 </head>
 <body>
 <main id="loginView" class="login" hidden>
@@ -41,12 +42,14 @@
     <div id="list" class="list"></div>
     <div class="side-foot">
       <button id="stopAll" type="button" class="quiet">すべて止める</button>
+      <button id="memBtn" type="button" class="quiet">記憶</button>
       <a class="quiet" href="classic.html">以前の画面</a>
       <button id="logoutBtn" type="button" class="quiet">ログアウト</button>
     </div>
   </nav>
 
-  <section class="main">
+  <section id="memView" class="main" hidden></section>
+  <section id="chatView" class="main">
     <header class="head">
       <button id="backBtn" type="button" class="icon back" aria-label="一覧へ戻る"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
       <div class="head-title"><span id="headUnit"></span><span id="headName"></span></div>
@@ -66,6 +69,7 @@
         <div class="bar">
           <select id="unitSel" aria-label="作業の対象"></select>
           <span class="grow"></span>
+          <span id="limits" class="limits" aria-label="枠の残り"></span>
           <select id="aiSel" aria-label="担当AI"></select>
           <button id="sendBtn" type="submit" class="send" aria-label="送信"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
         </div>

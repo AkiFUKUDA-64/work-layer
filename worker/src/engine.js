@@ -5,7 +5,7 @@ import { createRules } from './generated/rules.js';
 import { Store, TABLES } from './store.js';
 import { Chat, CHAT_ACTIONS } from './chat.js';
 
-const READ_ACTIONS = new Set(['wk_home', 'wk_unit', 'wk_records', 'wk_graph', 'wk_bridge_ops', 'wk_bridge_rules', 'wk_chat_open']);
+const READ_ACTIONS = new Set(['wk_home', 'wk_unit', 'wk_records', 'wk_graph', 'wk_bridge_ops', 'wk_bridge_rules', 'wk_chat_open', 'wk_memory_open']);
 const RECEIPT_TTL_MS = 7 * 86400000;
 const STREAM_KEEP = 20000;
 const OUTBOX_MAX_TRIES = 5;
@@ -88,6 +88,17 @@ export class Engine {
     return ai ? { role: 'ai', name: ai } : null;
   }
 
+  /** 席の作業鍵。登録がなければ '' */
+  seatKey(ai) {
+    const p = this.P.PropertiesService.getScriptProperties();
+    return this.rules.wkPropNamesForAi_(ai).map((n) => String(p.getProperty(n) || '')).find((v) => v.length >= 32) || '';
+  }
+
+  /** 常駐サーバーから起動しない席と、その鍵が登録済みか */
+  viaSeats() {
+    return Object.entries(this.rules.WK_AI_SEATS).filter(([, s]) => s.via).map(([ai, s]) => ({ ai, via: s.via, ready: !!this.seatKey(ai) }));
+  }
+
   // ---------- コマンド実行 ----------
   /**
    * @returns {{ response: object|null, pending?: object, frame?: object, notified?: boolean }}
@@ -120,6 +131,7 @@ export class Engine {
       if (response && response.rollback) { delete response.rollback; throw new Rollback(response); }
       if (response && response.code === 'ERROR') throw new Rollback(response); // 想定外の失敗は途中書込を残さない
       if (who && who.role === 'owner') this.chat.after(action, body.params || {}, response);
+      if (who && who.role === 'ai' && response && response.ok) this.chat.record(action, body.params || {}, response.data, who.name, '');
       if (receiptKey) {
         this.db.run('INSERT INTO receipts (id, fingerprint, at_ms, response) VALUES (?, ?, ?, ?)', receiptKey, fingerprint, this.now(), JSON.stringify(response));
       }
@@ -242,19 +254,23 @@ export class Engine {
   }
 
   /** 見張りに渡す現在の様子。noted = いまの状態・担当について、見張りが知らせ終えたか */
-  watchView() {
+  watchView(direct) {
     const { home } = this.snapshot();
     const stoppedUnits = new Set(home.units.filter((u) => u.status === '停止').map((u) => u.id));
     const noted = (id) => !!this.store.receivedBy(id, WATCH);
     // 会話（常駐サーバーが直接起動する分）は、停止と承認だけを知らせる。起動や返答の知らせは出さない
-    const open = home.requests.filter((r) => r.status !== '完了' && (!r.chat || r.status === '停止'));
+    const open = home.requests.filter((r) => r.status !== '完了' && (!r.chat || r.status === '停止' || (r.assignee === 'ムニン' && !direct))); // direct: ムニンを常駐サーバーが直接動かしている
+    const memory = this.tx(() => this.chat.memoryNotice());
     const waiting = new Set(open.filter((r) => r.status === 'あなた待ち').map((r) => r.id));
     return {
       type: 'watch', global_stop: !!home.global_stop.active,
       requests: open.map((r) => ({
-        id: r.id, unit_name: r.unit_name, body: String(r.body || '').slice(0, 500), status: r.status, assignee: r.assignee,
+        id: r.id, unit_name: r.unit_name, body: String((r.chat && this.chat.boardNotice(r.id)) || r.body || '').slice(0, 500), status: r.status, assignee: r.assignee,
         next_step: r.next_step, unit_stopped: stoppedUnits.has(r.unit_id), noted: noted(r.id)
-      })),
+      })).concat(memory ? [{
+        id: memory.id, unit_name: '共有記憶', body: `記憶の候補が${memory.count}件あります。`, status: '振り分け待ち', assignee: 'ムニン', unit_stopped: false, noted: noted(memory.id),
+        next_step: 'wk_next の memory_candidates を1件ずつ、wk_memory に candidate_id を渡して書く（見送りは reject: true と reason）'
+      }] : []),
       // 依頼が「あなた待ち」なら依頼側の知らせで足りるため、承認だけ残っているものに限る
       approvals: home.pending_gates.filter((g) => !g.expired && !g.tampered && !waiting.has(g.request_id))
         .map((g) => ({ id: g.id, kind: g.kind_label || g.kind, target: String(g.target || '').slice(0, 200), noted: noted(g.id) }))
@@ -268,6 +284,7 @@ export class Engine {
     const p = body.params && typeof body.params === 'object' ? body.params : {};
     return this.commit({ track: true, actor: WATCH }, () => {
       const at = this.rules.wkNowIso_();
+      if (/^MEM-C\d+$/.test(String(p.id || ''))) { this.store.markReceived(p.id, WATCH, at); return { ok: true, data: { current: true } }; }
       const r = this.store.findById('依頼', String(p.id || ''));
       if (r) {
         const current = r['状態'] === p.status && r['担当'] === p.assignee;

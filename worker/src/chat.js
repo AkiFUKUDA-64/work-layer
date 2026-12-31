@@ -10,8 +10,8 @@ const HANDOFF_MAX = 16000;
 const ASK_TTL_MS = 24 * 3600000;
 const ACTIVE = new Set(['sent', 'running']);
 const HOST = '常駐サーバー';
-const TOOLS = { work_report: 'wk_report', work_verify: 'wk_verify', work_route: 'wk_route', work_gate: 'wk_gate', work_claim: 'wk_claim' };
-export const CHAT_ACTIONS = { wk_chat_send: 'send', wk_chat_stop: 'stop', wk_chat_answer: 'answer', wk_chat_open: 'open' };
+const TOOLS = { work_route: 'wk_route', work_report: 'wk_report', work_verify: 'wk_verify', work_gate: 'wk_gate', work_claim: 'wk_claim', work_recall: 'wk_recall', work_remember: 'wk_propose' };
+export const CHAT_ACTIONS = { wk_chat_send: 'send', wk_chat_stop: 'stop', wk_chat_answer: 'answer', wk_chat_open: 'open', wk_chat_paste: 'paste' };
 
 const newId = (p) => p + '_' + randomUUID().replace(/-/g, '').slice(0, 20);
 
@@ -95,6 +95,8 @@ export class Chat {
   }
   fail(code, msg) { throw this.rules.wkErr_(code, msg); }
 
+  codeOnly(ai) { return !!this.rules.wkSeat_(ai).code_only; }
+  label(ai) { return this.rules.wkSeat_(ai).label; }
   allowedAis(r) {
     const u = this.unit(r['単位id']);
     const list = u ? this.rules.wkParseAssignees_(u['担当']) : [];
@@ -131,15 +133,15 @@ export class Chat {
     // 会話機能より前に作られた依頼は、最初の本文を会話の1通目として引き継ぐ
     const t = this.threads.get(id) || { ai: '', sessions: {}, allow: [] };
     if (!this.threads.has(id)) this.put({ request_id: id, role: 'owner', kind: 'text', who: '本人', text: r['本文'], at: r['作成'] });
-    const next = ai || (this.allowedAis(r).includes(t.ai) ? t.ai : '');
-    this.saveThread(id, { ...t, ai: next || t.ai });
+    // ai が空＝おまかせ。続きの返信でも、担当は毎回ムニンが判断する（直前のAIへ自動で流さない）
+    this.saveThread(id, { ...t, ai });
 
     const busy = !!this.runOf(id);
     const m = this.put({ request_id: id, role: 'owner', kind: 'text', who: '本人', text });
     if (busy) return { request_id: id, message: m, queued: true };
     // 承認待ちの間に追記されたカードは無効にする（追記が承認の代わりになることはない）
     this.rules.wkInvalidateApprovals_(this.st().ss, id, '本人の追加メッセージ', '本人', '');
-    this.handToAi(this.request(id), next);
+    this.handToAi(this.request(id), ai);
     return { request_id: id, message: m };
   }
 
@@ -238,11 +240,88 @@ export class Chat {
       const u = this.unit(r['単位id']);
       if (!u || u['状態'] === '停止') continue;
       const agent = agents.find((a) => a.ai === r['担当']);
-      if (agent && agent.ready) this.startRun(r, t, purpose);
+      if (agent && agent.ready) this.startRun(r, t, purpose, agents);
     }
   }
 
-  startRun(r, t, purpose) {
+  // ---------- 常駐サーバーから起動しない席（ムニン＝掲示板、Claude・Gemini＝本人のアプリ） ----------
+  via(ai) { return this.rules.wkSeat_(ai).via || ''; }
+
+  version(reqId) { const m = this.messages(reqId).filter((x) => x.kind === 'text').at(-1); return m ? String(m.seq) : ''; }
+
+  /** ムニンが掲示板から受け取る会話の本文 */
+  boardBody(reqId) { return this.threads.has(reqId) ? transcript(this.messages(reqId).filter((m) => m.kind === 'text')) : ''; }
+
+  /** 見張りが掲示板でムニンへ知らせる文面。長い会話は最後の発言だけを載せる */
+  boardNotice(reqId) {
+    const m = this.messages(reqId).filter((x) => x.role === 'owner' && x.kind === 'text').at(-1);
+    return m ? m.text : '';
+  }
+
+  /** 記憶の候補が残っているという知らせ。新しい候補が出るたびに1回だけ。出したAIがまだ作業中なら、まとめるため待つ */
+  memoryNotice() {
+    const all = this.rules.wkReadCandidates_(this.st()).items;
+    if (!all.length || all.some((c) => c.request_id && this.runOf(c.request_id))) return null;
+    return { id: 'MEM-' + all.at(-1).id, count: all.length };
+  }
+
+  /** 本人のアプリが受け取る依頼の一覧。version は「どこまで読んで答えたか」の印 */
+  hasMail(ai, skip) {
+    if (this.rules.wkGetGlobalStop_().active) return false;
+    return [...this.threads.keys()].some((id) => this.waitingFor(id, ai) && skip[id] !== this.version(id));
+  }
+  waitingFor(id, ai) {
+    const r = this.request(id), u = r && this.unit(r['単位id']);
+    return u && u['状態'] !== '停止' && r['担当'] === ai && r['状態'] === '作業中' && !this.runOf(id) ? u : null;
+  }
+  inbox(ai, skip = {}) {
+    if (this.rules.wkGetGlobalStop_().active) this.fail('GLOBAL_STOPPED', '全体停止中です');
+    const items = [];
+    for (const id of this.threads.keys()) {
+      const u = this.waitingFor(id, ai);
+      if (!u || skip[id] === this.version(id)) continue;
+      const list = this.messages(id).filter((m) => m.kind === 'text');
+      this.e.store.markReceived(id, ai, this.rules.wkNowIso_());
+      items.push({
+        request_id: id, unit_name: u['名前'], version: this.version(id), conversation: transcript(list),
+        memories: this.rules.wkRelatedMemories_(this.st(), u.id, u['分野'], 10).map((m) => m.line)
+      });
+      if (items.length >= 5) break;
+    }
+    return { ok: true, items };
+  }
+
+  /** 常駐サーバーを通らない席からの返答を、会話に載せて本人へ返す */
+  reply(p, ai) {
+    const id = String(p.request_id || '').trim(), text = String(p.text || '').trim(), r = this.request(id);
+    const hit = this.rules.wkGuardPiiOrStop_(this.st(), [text, id], ai, r ? r['単位id'] : '', r ? id : '');
+    if (hit) return hit;
+    return this.deliver(r, id, text, ai, p.version, {});
+  }
+
+  /** 本人が、アプリの返答を画面に貼り付ける（コネクタを使えないとき） */
+  paste(p) {
+    const id = String(p.request_id || '').trim(), text = String(p.text || '').trim(), r = this.request(id), ai = r ? r['担当'] : '';
+    this.rules.wkAssertNoPiiForOwner_([text]);
+    if (r && this.via(ai) !== 'app') this.fail('INVALID_STATE', '貼り付けられるのは、アプリが答える席の返答だけです');
+    return this.deliver(r, id, text, ai, p.version, { pasted: true });
+  }
+
+  deliver(r, id, text, ai, version, data) {
+    if (this.rules.wkGetGlobalStop_().active) this.fail('GLOBAL_STOPPED', '全体停止中です');
+    if (!r || !this.threads.has(id)) this.fail('REQUEST_NOT_FOUND', '会話が見つかりません');
+    if (!text) this.fail('BODY_REQUIRED', '返答が空です');
+    if (text.length > TEXT_MAX) this.fail('TOO_LARGE', `返答は${TEXT_MAX}文字までです`);
+    const u = this.unit(r['単位id']);
+    if (!u || u['状態'] === '停止') this.fail('UNIT_STOPPED', '単位が停止中です');
+    if (r['担当'] !== ai || r['状態'] !== '作業中' || this.runOf(id)) this.fail('INVALID_STATE', 'この依頼は、返答待ちではありません');
+    if (String(version || '') !== this.version(id)) this.fail('NEW_MESSAGE', '会話が進んでいます。もう一度読んでから答えてください');
+    this.put({ request_id: id, role: 'ai', kind: 'text', who: ai, text, data });
+    this.move(r, 'あなた待ち', '本人', '返答を確認', ai, data.pasted ? '返答を本人が貼り付けた' : '返答した');
+    return { ok: true, request_id: id, status: 'あなた待ち' };
+  }
+
+  startRun(r, t, purpose, agents) {
     const ai = r['担当'];
     // 2回開始の停止基準は、ここでも gas/ の wk_next がそのまま判定する
     const got = this.rules.gas_wkNext({ request_id: r.id, start: purpose === 'work' }, ai);
@@ -252,8 +331,8 @@ export class Chat {
     const seen = t.sessions[ai] ? t.sessions[ai].seen : 0;
     const gate = purpose === 'work' ? this.approvedDeploy(r.id) : null;
     const task = purpose === 'verify' ? '次の会話の成果を検証し、必ず work_verify で合否を記録してください。合格は pass: true、不合格は pass: false と理由です。'
-      : purpose === 'route' ? `次の依頼の担当AIを1人選び、必ず work_route で記録してください。候補: ${this.allowedAis(r).join('、')}`
-        : gate ? '本番反映が承認されました。次の内容を一字一句そのまま1回だけ実行し、結果を報告してください。\n\n' + gate.content : '';
+      : purpose === 'route' ? this.routeTask(r, agents)
+      : gate ? '本番反映が承認されました。次の内容を一字一句そのまま1回だけ実行し、結果を報告してください。\n\n' + gate.content : '';
     const fresh = all.filter((m) => m.seq > seen);
     const last = fresh.at(-1);
     const only = seen && !task && fresh.length === 1 && last.role === 'owner';
@@ -261,7 +340,7 @@ export class Chat {
       id: newId('run'), request_id: r.id, ai, purpose, state: 'sent', seen_seq: all.length ? all.at(-1).seq : 0, last_n: 0, started_at: this.rules.wkNowIso_(), ended_at: ''
     };
     run.command = JSON.stringify({
-      id: run.id, ai, purpose, unit_id: r['単位id'],
+      id: run.id, request_id: r.id, ai, purpose, unit_id: r['単位id'],
       system: this.instructions(r, item, purpose),
       prompt: only ? last.text : [task, transcript(fresh)].filter(Boolean).join('\n\n'),
       full: [task, transcript(all)].filter(Boolean).join('\n\n'),
@@ -273,6 +352,12 @@ export class Chat {
     this.runs.set(run.id, run);
     this.e.store.markReceived(r.id, ai, run.started_at);
     this.tell({ type: 'run', run: JSON.parse(run.command) });
+  }
+
+  routeTask(r, agents) {
+    const usable = (ai) => this.via(ai) === 'app' || agents.some((x) => x.ai === ai && x.ready);
+    const list = this.allowedAis(r).map((a) => `${a}（${this.rules.wkSeat_(a).role}${usable(a) ? '' : '。今は使えない'}）`).join('、');
+    return `次の依頼の担当AIを1人選び、必ず work_route で記録してください。依頼には答えないでください。候補: ${list}\nassignee には括弧の前の名前だけを書く。コードを作る・直す依頼は、コード制作専用の担当を code: true を付けて選ぶ。調査・文案・相談は、コード制作専用ではない担当を選ぶ。`;
   }
 
   approvedDeploy(reqId) {
@@ -290,7 +375,10 @@ export class Chat {
       '- 個人情報（氏名・住所・電話番号・メールアドレスなど）と鍵・パスワードを、返答・コマンド・カードに書かない。検知されると全体が停止する。',
       '- 操作を断られたら、言い換えて再実行せず、理由を尋ねるか別の案を出す。',
       purpose === 'work' ? '- 検証を求められたときだけ work_report で成果を提出する。普段の返答では使わない。' : '',
-      item.memories && item.memories.length ? '関連する記憶:\n' + item.memories.join('\n') : ''
+      this.codeOnly(r['担当']) ? '- あなたはコード制作専用です。コードを作る・直す・試す作業だけを行う。調査・文案・相談には答えず、「担当をおまかせかGemini／Claudeにして送ってください」とだけ返す。' : this.rules.wkSeat_(r['担当']).role ? '- あなたの役割: ' + this.rules.wkSeat_(r['担当']).role + '。' : '',
+      this.rules.wkSeat_(r['担当']).as_is ? '- コードを作る・直す依頼は引き受けない。担当を「おまかせ」かコード制作の担当に変えて送るよう案内する。' : '',
+      item.memories && item.memories.length ? '関連する記憶（1行の索引）。使うときは work_recall で本文を開く。開いたものだけが「使った記憶」として記録される:\n' + item.memories.join('\n') : '',
+      purpose === 'work' ? '- 次の作業でも役立つ決まり・事実・失敗の教訓が分かったときだけ、work_remember で記憶の候補を出す。記憶に書くかどうかはムニンが決める。' : ''
     ].filter(Boolean).join('\n');
   }
 
@@ -390,6 +478,7 @@ export class Chat {
     const action = Object.hasOwn(TOOLS, name) ? TOOLS[name] : '';
     if (!action) return { ok: false, code: 'UNKNOWN_ACTION', error: '使えない道具です' };
     const p = { ...(params && typeof params === 'object' && !Array.isArray(params) ? params : {}), request_id: run.request_id };
+    delete p.peek;
     let res;
     try {
       const data = this.rules.wkDispatchAi_(action, p, run.ai);
@@ -402,12 +491,23 @@ export class Chat {
       if (res.code === 'PII_DETECTED') this.note(run.request_id, `個人情報（${res.pii_type}）を検知したため、全体を停止しました`, { stop: true });
       return res;
     }
-    const base = { request_id: run.request_id, run_id: run.id };
-    if (action === 'wk_gate') this.put({ ...base, role: 'ai', kind: 'gate', who: run.ai, text: String(p.content || p.what_changes || ''), data: { approval_id: res.data.approval_id } });
-    if (action === 'wk_report') this.put({ ...base, role: 'ai', kind: 'note', who: run.ai, text: 'フギンの検証へ提出しました' });
-    if (action === 'wk_route') { const t = this.threads.get(run.request_id); this.saveThread(run.request_id, { ...t, ai: res.data.assignee }); this.note(run.request_id, `ムニンが ${res.data.assignee} に振り分けました`); }
-    if (action === 'wk_verify') this.note(run.request_id, (p.pass === true ? '検証に合格しました' : '検証は不合格でした') + (p.reason ? ': ' + String(p.reason).slice(0, 300) : ''));
+    this.record(action, p, res.data, run.ai, run.id);
     return res;
+  }
+
+  /** AIの操作を会話に載せる。常駐サーバーのAIにも、掲示板やアプリから操作するAIにも使う */
+  record(action, p, data, ai, runId) {
+    const id = String(p.request_id || ''), t = this.threads.get(id), base = { request_id: id, run_id: runId };
+    if (!t) return;
+    if (action === 'wk_recall') this.put({ ...base, role: 'ai', kind: 'step', who: ai, text: '記憶を参照: ' + data.memories.map((m) => m.id + ' ' + m.summary).join(' ／ ').slice(0, 380), data: { type: 'memory', status: 'done' } });
+    if (action === 'wk_propose' && data.accepted) this.note(id, `${this.label(ai)}が記憶の候補を出しました: ${String(p.summary).slice(0, 120)}`);
+    if (action === 'wk_gate') this.put({ ...base, role: 'ai', kind: 'gate', who: ai, text: String(p.content || p.what_changes || ''), data: { approval_id: data.approval_id } });
+    if (action === 'wk_report') {
+      if (!runId) this.put({ ...base, role: 'ai', kind: 'text', who: ai, text: String(p.result || p.body || '') });
+      this.put({ ...base, role: 'ai', kind: 'note', who: ai, text: 'フギンの検証へ提出しました' });
+    }
+    if (action === 'wk_route') { this.saveThread(id, { ...t, ai: data.assignee }); this.note(id, `ムニンが ${this.label(data.assignee)} に振り分けました${this.codeOnly(data.assignee) ? '（コード制作）' : ''}`); }
+    if (action === 'wk_verify') this.note(id, (p.pass === true ? '検証に合格しました' : '検証は不合格でした') + (p.reason ? ': ' + String(p.reason).slice(0, 300) : ''));
   }
 
   nextWakes() { return [...this.asks.values()].map((a) => this.rules.wkParseMs_(a.at) + ASK_TTL_MS + 1000); }

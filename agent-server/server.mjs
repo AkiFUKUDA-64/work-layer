@@ -1,22 +1,26 @@
 #!/usr/bin/env node
-// 作業層の常駐サーバー。このPCのAIを直接起動・管理し、作業層の画面とつなぐ。掲示板は使わない。
+// 作業層の常駐サーバー。このPCのAIを直接起動・管理し、作業層の画面とつなぐ。
 //   node server.mjs           起動（Ctrl+C で終了。動いているAIも止める）
 //   node server.mjs --check   設定と、起動できるAIだけを確かめる（接続しない）
 // 構成は T3 Code（MIT, https://github.com/pingdotgg/t3code）にならう非公式の実装。同製品とは無関係。
 // ・AIへ台帳の鍵を渡さない。環境変数も必要なものだけに絞る
+// ・APIキーなど、使った分だけ請求される動かし方はしない（billing.mjs）
 // ・操作の許可は必ず作業層へ問い合わせる。通信が切れている間は何も許可しない
+// ・返答を終えたClaude Code・Antigravityなどのプロセスは、会話ごとにしばらく残して次の発言に使う
 // ・通信が60秒切れたら、停止の指示が届かないため、動いているAIを自分で止める
-import { readFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
-import { dirname, join, resolve, isAbsolute, delimiter, relative } from 'node:path';
+import { readFileSync, existsSync, mkdirSync, statSync, realpathSync } from 'node:fs';
+import { dirname, basename, join, resolve, isAbsolute, delimiter, relative } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { classify, signature, gateLabel } from './gate.mjs';
 import { startMcp } from './mcp.mjs';
+import { paidRoute } from './billing.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const OFFLINE_STOP_MS = Number(process.env.WORK_LAYER_OFFLINE_STOP_MS || 60000);
 const KILL_AFTER_MS = 5000;
+const HOLD_MAX = 4; // 残しておくプロセスの上限
 const ENV_KEEP = /^(?:PATH|HOME|USER|LOGNAME|SHELL|LANG|LANGUAGE|LC_\w+|TERM|TMPDIR|TEMP|TMP|TZ|XDG_\w+|SystemRoot|ComSpec|PATHEXT|APPDATA|LOCALAPPDATA|USERPROFILE|(?:HTTPS?|NO|ALL)_PROXY|(?:https?|no|all)_proxy|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE)$/;
 
 const home = (p) => resolve(here, String(p).replace(/^~(?=$|\/)/, homedir()));
@@ -33,15 +37,35 @@ function which(cmd) {
   return '';
 }
 const DEFAULT_COMMAND = { muse: 'muse' };
-const PROVIDERS = ['claude', 'muse', 'acp'];
-const agents = Object.entries(conf.agents || {}).map(([ai, c]) => {
+const real = (cmd) => { const p = cmd && which(cmd); return p ? realpathSync(p) : ''; };
+const exe = (c) => basename(c.command || DEFAULT_COMMAND[c.type] || c.type || '').replace(/\.(?:exe|cmd)$/i, '');
+/** 頼んだ席の使用量だけが減るよう、起動先の取り違えを止める。使えない席を別のAIで代用しない */
+function mixed(ai, c) {
+  if (ai === 'Claude' || ai === 'Gemini') return `本人の${ai}アプリが答える席です。type を app にしてください`;
+  if (ai === 'ムニン' && c.type !== 'muse_gadget') return '別アカウントのMuseのため、type は muse_gadget か board にしてください';
+  if (c.type === 'muse_gadget') {
+    if (!['フギン', 'ムニン'].includes(ai)) return 'muse_gadget はフギンとムニンだけに使えます';
+    if (!c.socket) return 'socket の指定が必要です';
+    if (Object.entries(conf.agents).some(([k, o]) => k !== ai && o.socket && (home(o.socket) === home(c.socket) || real(o.socket) === (real(c.socket) || '-')))) return '別の担当と同じガジェットです';
+  }
+  if (/^gemini/i.test(exe(c)) || /^gemini/i.test(basename(real(c.command)))) return 'Gemini CLIは、Google AI Pro／Ultraの枠では使えません';
+  return '';
+}
+const envOf = (c) => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ENV_KEEP.test(k) || (c.pass_env || []).includes(k))), ...c.env });
+const PROVIDERS = ['claude', 'muse', 'muse_gadget', 'acp'];
+// このPCで起動しない席。設定に書いておくと --check で呼び方が分かる
+const ELSEWHERE = { 'ムニン': ['board', '掲示板で呼びます'], Claude: ['app', 'Claudeアプリが答えます'], Gemini: ['app', 'Geminiアプリが答えます'] };
+const agents = await Promise.all(Object.entries(conf.agents || {}).map(async ([ai, c]) => {
+  if (ELSEWHERE[ai] && ELSEWHERE[ai][0] === c.type) return { ai, ready: false, elsewhere: true, note: ELSEWHERE[ai][1], launch: '' };
   const cmd = c.command || DEFAULT_COMMAND[c.type] || '';
-  const note = !PROVIDERS.includes(c.type) ? '種類の指定が不正です' : c.type === 'acp' && !cmd ? 'command の指定が必要です' : cmd && !which(cmd) ? `${cmd} が見つかりません` : '';
-  return { ai, ready: !note, note };
-});
+  let note = paidRoute(c) || (!PROVIDERS.includes(c.type) ? '種類の指定が不正です' : c.type === 'acp' && !cmd ? 'command の指定が必要です' : cmd && !which(cmd) ? `${cmd} が見つかりません` : mixed(ai, c));
+  if (!note && c.type === 'acp') { const p = await import('./providers/acp.mjs'); note = p.risky(c, envOf(c).HOME || homedir()); }
+  if (!note && c.type === 'muse_gadget') { c.socket = home(c.socket); note = await (await import('./providers/muse_gadget.mjs')).check(c, c.socket); }
+  return { ai, ready: !note, note, launch: c.type === 'muse_gadget' ? 'Museガジェット' : exe(c) };
+}));
 
 if (process.argv.includes('--check')) {
-  for (const a of agents) console.log(`${a.ready ? '起動できます' : '起動できません'}  ${a.ai}${a.note ? '（' + a.note + '）' : ''}`);
+  for (const a of agents) console.log(a.elsewhere ? `このPCでは起動しません  ${a.ai}（${a.note}）` : `${a.ready ? '起動できます' : '起動できません'}  ${a.ai} → ${a.launch}${a.note ? '（' + a.note + '）' : ''}`);
   const k = existsSync(keyFile) ? readFileSync(keyFile, 'utf8').trim() : '';
   console.log(k.length >= 32 ? '鍵ファイル: あり' : '鍵ファイル: ありません（host_key.local.txt）');
   process.exit(agents.some((a) => a.ready) && k.length >= 32 ? 0 : 1);
@@ -115,10 +139,42 @@ function killTree(child) {
   child.once('exit', () => clearTimeout(t));
 }
 
+// ---------- 残しておくプロセス ----------
+const holds = new Map(); // 担当|依頼 → { live, mcp, timer }
+const HOLD_MS = Number(conf.keep_minutes ?? 15) * 60000;
+const holdKey = (run) => (run.request_id && run.purpose === 'work' ? run.ai + '|' + run.request_id : '');
+function take(k) {
+  const h = holds.get(k);
+  if (h) { holds.delete(k); clearTimeout(h.timer); }
+  return h || null;
+}
+function drop(k) { const h = take(k); if (h) { h.mcp.close(); h.live.close(); } return h && h.live.closed; }
+function keep(k, live, box) {
+  if (!k || !(HOLD_MS > 0) || quitting || live.dead) { box.close(); live.close(); return; }
+  drop(k);
+  box.attach('');
+  const timer = setTimeout(() => drop(k), HOLD_MS);
+  timer.unref();
+  holds.set(k, { live, mcp: box, timer });
+  while (holds.size > HOLD_MAX) drop(holds.keys().next().value);
+}
+
+/** 枠の残りを画面へ。変わったときだけ送る */
+function setLimits(ai, text) {
+  const a = agents.find((x) => x.ai === ai);
+  if (!a || !text || a.limits === text) return;
+  a.limits = text;
+  if (online) send({ type: 'limits', ai, text });
+}
+async function firstLimits() {
+  const { limits } = await import('./providers/acp.mjs');
+  for (const a of agents) if (a.ready && conf.agents[a.ai].type === 'acp') limits(conf.agents[a.ai], { env: envOf(conf.agents[a.ai]), cwd: homedir(), which: (x) => which(x) || x }).then((t) => setLimits(a.ai, t));
+}
+
 function start(run) {
   const c = conf.agents[run.ai];
   const abort = new AbortController();
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => ENV_KEEP.test(k) || (c.pass_env || []).includes(k)));
+  const env = envOf(c || {});
   const cwd = home((conf.folders || {})[run.unit_id] || join(conf.folder || '~/work-layer', run.unit_id));
   const asks = new Map(), partials = new Map();
   let n = 0, produced = false, partialTimer = null, child = null, gateUsed = false, stopNote = '', askSeq = 0, settle;
@@ -146,8 +202,12 @@ function start(run) {
   };
   const describe = (op) => (op.kind === 'command' ? op.command : op.detail || [op.kind === 'edit' ? '編集' : op.kind === 'delete' ? '削除' : '読み取り', op.path && (relative(cwd, op.path) || op.path)].filter(Boolean).join(' '));
 
+  const slot = holdKey(run), held = take(slot);
+  const box = held ? held.mcp : mcp.open(run.id, run.purpose);
+  box.attach(run.id);
+  let kept = null;
   const ctx = {
-    run, cwd, env, mcp: mcp.open(run.id, run.purpose), signal: abort.signal, killTree, which: (x) => which(x) || x,
+    run, cwd, env, mcp: box, held: held && held.live, hold: (live) => { kept = live; }, limits: (text) => setLimits(run.ai, text), signal: abort.signal, killTree, which: (x) => which(x) || x,
     child: (p) => { child = p; },
     produced: () => produced,
     session: (id) => self.event({ kind: 'session', id }),
@@ -201,7 +261,7 @@ function start(run) {
     } catch (e) { state = 'error'; error = String((e && e.message) || e).replaceAll(key, '***'); }
     if (abort.signal.aborted) { state = 'stopped'; error = stopNote; }
     clearTimeout(partialTimer);
-    ctx.mcp.close();
+    if (kept) keep(slot, kept, box); else box.close();
     self.ended = true;
     self.event({ kind: 'ended', state, error });
     log('終了', run.ai, run.id, state);
@@ -211,11 +271,14 @@ function start(run) {
 async function quit(code) {
   if (quitting) return;
   quitting = true;
+  const idle = Promise.all([...holds.keys()].map(drop));
   for (const r of runs.values()) if (!r.ended) r.stop('常駐サーバーを終了したため止めました');
   const end = Date.now() + KILL_AFTER_MS + 1500;
   while ([...runs.values()].some((r) => !r.ended || (online && r.unacked.length)) && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+  await Promise.race([idle, new Promise((r) => setTimeout(r, 3000))]);
   process.exit(code);
 }
+firstLimits();
 process.on('SIGINT', () => quit(0));
 process.on('SIGTERM', () => quit(0));
 connect();

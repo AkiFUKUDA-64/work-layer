@@ -2,8 +2,9 @@
 'use strict';
 const fs = require('fs'), path = require('path'), assert = require('assert');
 const { launch } = require('./browser');
-const { servePage, startWorker } = require('./worker_runtime');
+const { servePage, startWorker, KEYS } = require('./worker_runtime');
 const { startAgents } = require('./agent_server');
+const startBoard = require('./fakes/board');
 const ok = (s) => { ok.n = (ok.n || 0) + 1; console.log('  ok  ' + s); };
 const SHOT = process.env.SHOT_DIR;
 
@@ -21,7 +22,7 @@ const SHOT = process.env.SHOT_DIR;
     const text = () => b.js(`document.getElementById('timeline').innerText`);
     const say = async (t, ai) => { await b.js(`(() => { ${ai == null ? '' : `document.getElementById('aiSel').value = ${JSON.stringify(ai)};`} const i = document.getElementById('input'); i.value = ${JSON.stringify(t)}; i.dispatchEvent(new Event('input')); })()`); await b.until(`!document.getElementById('sendBtn').disabled && document.getElementById('sendBtn').dataset.mode === 'send'`); await b.js(`document.getElementById('sendBtn').click()`); };
     const fresh = (unit) => b.js(`(() => { document.getElementById('newBtn').click(); const s = document.getElementById('unitSel'); s.value = '${unit}'; s.dispatchEvent(new Event('change')); })()`).then(() => new Promise((r) => setTimeout(r, 60)));
-    const idle = () => b.until(`document.querySelector('.row[aria-current] .st') && !/作業中|開始待ち|許可待ち/.test(document.querySelector('.row[aria-current] .st').textContent) && !document.getElementById('think')`, 15000, '終了');
+    const idle = () => b.until(`document.querySelector('.row[aria-current] .st') && !/作業中|開始待ち|返事待ち|許可待ち/.test(document.querySelector('.row[aria-current] .st').textContent) && !document.getElementById('think')`, 15000, '終了');
 
     await b.until(`document.readyState === 'complete' && !!window.App`);
     assert.ok(await b.js(`!document.getElementById('loginView').hidden`));
@@ -30,7 +31,7 @@ const SHOT = process.env.SHOT_DIR;
     await b.send('Page.reload');
     await b.until(`document.querySelectorAll('.row').length === 1`);
     await b.until(`/常駐サーバーがつながっていません/.test(document.getElementById('banner').innerText)`);
-    h = await startAgents(w.url);
+    h = await startAgents(w.url); await startBoard(w);
     await b.until(`document.getElementById('banner').hidden`, 10000, '接続');
     ok('1. 一覧・会話・入力欄だけの画面が開き、常駐サーバーの切断と接続が分かる');
 
@@ -85,6 +86,60 @@ const SHOT = process.env.SHOT_DIR;
     await say('続きをお願いします', 'フギン'); await b.until(`document.querySelectorAll('.say').length === 1`, 10000); await idle();
     ok('7. 以前の依頼も、メッセージを送れば会話で続けられる');
 
+    await fresh('u_hakosuu');
+    const seats = await b.js(`[...document.querySelectorAll('#aiSel optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)])`);
+    assert.deepStrictEqual(seats, [['コード制作', ['Antigravity — agy', 'Claude Code — claude']], ['調査・文案・相談', ['Gemini席 — Geminiアプリ', 'Claude席 — Claudeアプリ', 'ムニン — 掲示板']]]);
+    assert.strictEqual(await b.js(`document.getElementById('aiSel').value`), '');
+    await b.js(`(() => { const s = document.getElementById('aiSel'); s.value = 'Antigravity'; s.dispatchEvent(new Event('change')); })()`);
+    await b.until(`/コード制作専用/.test(document.getElementById('input').placeholder)`); await shot('7_Antigravity');
+    await say('小さな関数を作って'); await b.until(`/コードを作りました/.test(document.getElementById('timeline').innerText)`, 10000); await idle();
+    assert.strictEqual(await b.js(`document.getElementById('aiSel').value`), '');
+    await fresh('u_report');
+    await say('Claudeとして相談', 'Claude'); await b.until(`!!document.querySelector('[data-app=app]')`); await shot('8_Claude席');
+    const link = await b.js(`document.querySelector('[data-app=app]').href`), rid = await b.js(`document.querySelector('.row[aria-current]').dataset.id`);
+    assert.ok(link.startsWith('claude://claude.ai/new?q=') && decodeURIComponent(link).includes(rid) && !decodeURIComponent(link).includes('Claudeとして相談'));
+    const inbox = (await w.ai('Claude', 'wk_inbox', {})).data.items.find((x) => x.request_id === rid);
+    assert.ok((await w.ai('Claude', 'wk_reply', { request_id: rid, version: inbox.version, text: 'アプリからの返答' })).ok);
+    await b.until(`/アプリからの返答/.test(document.getElementById('timeline').innerText) && !document.querySelector('[data-app]')`); await idle();
+    // 待機中なら、開かずに届く（MCP Tasks）
+    const M = 'io.modelcontextprotocol/', mcp = (method, params) => fetch(w.url + '/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + KEYS.Claude, 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': method, ...(params.name ? { 'Mcp-Name': params.name } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...params, _meta: { [M + 'protocolVersion']: '2026-07-28', [M + 'clientCapabilities']: { extensions: { [M + 'tasks']: {} } } } } }) }).then((r) => r.json());
+    const task = (await mcp('tools/call', { name: 'work_wait', arguments: {} })).result.taskId;
+    await b.until(`/Claude席 — Claudeアプリ（待機中）/.test(document.getElementById('aiSel').innerText)`);
+    await say('待機中の相談', 'Claude'); await b.until(`/Claude席が受け取り中/.test(document.getElementById('timeline').innerText)`); assert.ok(!await b.js(`!!document.querySelector('[data-app]')`));
+    await mcp('tasks/get', { taskId: task }); await b.until(`/Claude席が考え中/.test(document.getElementById('timeline').innerText)`); await shot('8a_Claude待機');
+    const box = await w.ai('Claude', 'wk_inbox', {}); assert.ok((await w.ai('Claude', 'wk_reply', { request_id: rid, version: box.data.items.find((i) => i.request_id === rid).version, text: '待機からの返答' })).ok);
+    await b.until(`/待機からの返答/.test(document.getElementById('timeline').innerText)`); await idle();
+    await say('Geminiとして相談', 'Gemini'); await b.until(`!!document.querySelector('[data-app=copy]')`);
+    assert.strictEqual(await b.js(`document.querySelector('[data-app=copy]').href`), 'https://gemini.google.com/app');
+    await b.js(`window.__copied = ''; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => { window.__copied = t; return Promise.resolve(); } } }); document.querySelector('[data-app=copy]').addEventListener('click', (e) => e.preventDefault()); document.querySelector('[data-app=copy]').click()`);
+    assert.ok(await b.js(`window.__copied.includes('Geminiとして相談') && window.__copied.includes('アプリからの返答') && window.__copied.includes('${rid}')`)); await shot('8b_Gemini席');
+    await b.js(`document.querySelector('.card details').open = true; document.querySelector('[data-paste=text]').value = '電話 090-1234-5678'; document.querySelector('[data-paste=send]').click()`);
+    await b.until(`/個人情報/.test(document.getElementById('banner').innerText)`); assert.strictEqual(await b.js(`document.querySelector('[data-paste=text]').value`), '電話 090-1234-5678');
+    await shot('8c_貼り付け'); await b.js(`document.querySelector('[data-paste=text]').value = '**貼り付けた**返答'; document.querySelector('[data-paste=send]').click()`);
+    await b.until(`/貼り付けた返答/.test(document.getElementById('timeline').innerText) && !document.querySelector('[data-app]')`); await idle();
+    ok('7b. 席と起動先を分けて表示。Antigravity・Claude Codeは自動で選ばれず、送った後はおまかせに戻る');
+
+    // 記憶: 2つの席が同じ記憶を使うと、つながり・索引・候補が画面に出る
+    await fresh('u_lms'); await say('記憶テスト', 'フギン'); await b.until(`/記憶の候補を出しました/.test(document.getElementById('timeline').innerText)`, 10000); await idle();
+    const seen = () => w.post({ action: 'wk_graph', key: login.key, params: {} }).then((r) => r.data);
+    for (let i = 0; i < 100 && !(await seen()).memories.length; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual((await seen()).memories.length, 1);
+    await w.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '<img src=x onerror=window.__xss=1> 見送る候補', body: '架空の詳細' });
+    for (const [unit, ai] of [['u_lms', 'フギン'], ['u_hakosuu', 'Claude Code']]) { await fresh(unit); await say('記憶を使うテスト', ai); await b.until(`/記憶を参照: M001/.test(document.getElementById('timeline').textContent) `, 10000); await idle(); }
+    await b.js(`document.getElementById('memBtn').click()`); const mem = () => b.js(`document.getElementById('memView').innerText`);
+    await b.until(`!!document.querySelector('.mem-table')`, 10000, '強さの表');
+    assert.ok(/1\.00/.test(await mem())); await shot('9_記憶_つながり');
+    await b.js(`document.querySelector('.mem-graph [data-ai="フギン"]').dispatchEvent(new MouseEvent('click'))`);
+    await b.until(`/M001 /.test(document.querySelector('.mem-used').innerText)`);
+    await b.js(`document.querySelector('[data-tab=index]').click()`); await b.js(`document.querySelector('.mem-item').open = true`);
+    await b.until(`/60分ごと/.test(document.querySelector('.mem-body').innerText)`); await shot('10_記憶_索引');
+    await b.js(`document.querySelector('[data-tab=cand]').click()`); await mem();
+    assert.ok(!(await b.js(`!!window.__xss`)));
+    if (SHOT) { await b.js(`document.querySelector('[data-tab=graph]').click()`); await size(390, true); await shot('11_記憶_スマホ'); await size(1280); }
+    await b.js(`document.querySelector('.row').click()`);
+    assert.ok(await b.js(`document.getElementById('memView').hidden && !document.getElementById('chatView').hidden`));
+    ok('7c. 記憶: 共有の強さが線と表で出て、索引から本文を読める。会話を選ぶと戻る');
+
     await b.js(`window.confirm = () => true; document.getElementById('stopAll').click()`);
     await b.until(`/すべて停止中/.test(document.getElementById('banner').innerText)`);
     await b.js(`document.querySelector('#banner button').click()`); await b.until(`document.getElementById('banner').hidden`);
@@ -100,7 +155,7 @@ const SHOT = process.env.SHOT_DIR;
     }
     await shot('5_スマホ_会話');
     await b.js(`document.getElementById('backBtn').click()`);
-    assert.ok(await b.js(`document.querySelector('.side').offsetWidth === innerWidth && document.querySelector('.main').offsetWidth === 0`)); await shot('6_スマホ_一覧');
+    assert.ok(await b.js(`document.querySelector('.side').offsetWidth === innerWidth && document.getElementById('chatView').offsetWidth === 0`)); await shot('6_スマホ_一覧');
     ok('9. 1280px・390pxとも横はみ出しなし。スマホは一覧と会話を1画面ずつ');
     assert.deepStrictEqual(b.errors.filter((e) => !/favicon|accounts\.google/.test(e)), []);
     ok('10. 画面のエラー0件（本番と同じCSP）');

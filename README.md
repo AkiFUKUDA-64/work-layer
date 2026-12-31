@@ -37,6 +37,7 @@ AIの起動・停止・許可は、PCで動く常駐サーバー（`agent-server
 | `js/auth.js` | Google Identity Services ログイン／ログアウト |
 | `js/live.js` | Cloudflare版接続時の即時同期（WebSocket・自動再接続） |
 | `js/ops.js` | 機械層稼働判定（`ops_view` 互換：2倍以内=動作中、2〜4倍=遅れ、4倍超=停止、実績30分超古=不明） |
+| `js/memory.js` | 会話画面の「記憶」（つながり・索引・候補） |
 | `js/work.js` | 作業層UI本体（5画面・承認箱・2D記憶グラフ・XSS無害化） |
 | `js/app.js` | 画面起動・ログイン切替・Service Worker登録 |
 | `icons/` | PWAアイコン（192px / 512px / Apple Touch Icon） |

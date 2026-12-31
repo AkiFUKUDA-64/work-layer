@@ -6,22 +6,25 @@ const fakeAnthropic = require('./fakes/anthropic');
 const { HOST_KEY } = require('./worker_runtime');
 const ROOT = path.join(__dirname, '..');
 
-async function startAgents(apiUrl, { key = HOST_KEY, env = {}, api } = {}) {
+async function startAgents(apiUrl, { key = HOST_KEY, env = {}, api, agents = {}, login = true, conf = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wk-agents-'));
   const ai = api || await fakeAnthropic();
-  const claude = { type: 'claude', pass_env: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'DISABLE_TELEMETRY', 'CLAUDE_CONFIG_DIR'] };
+  const claude = { type: 'claude', pass_env: ['ANTHROPIC_BASE_URL', 'DISABLE_TELEMETRY', 'CLAUDE_CONFIG_DIR'] };
   fs.writeFileSync(path.join(dir, 'agents.json'), JSON.stringify({
-    api: apiUrl, folder: dir,
+    api: apiUrl, folder: dir, ...conf,
     agents: {
-      'フギン': claude, 'Claude': claude, 'Gemini': { type: 'acp', command: path.join(__dirname, 'fakes/acp_agent.js') },
-      'ムニン': { type: 'muse', command: path.join(__dirname, 'fakes/muse') }, 'Grok': { type: 'acp', command: 'no-such-command' }
+      'フギン': claude, 'Claude': claude, 'Claude Code': claude, 'Antigravity': { type: 'acp', command: path.join(__dirname, 'fakes/agy'), args: ['acp'] }, 'Gemini': { type: 'app' },
+      'ムニン': { type: 'board' }, 'Grok': { type: 'acp', command: 'no-such-command' }, ...agents
     }
   }));
   fs.writeFileSync(path.join(dir, 'key'), key);
+  // プランのアカウントでログイン済みの状態（架空の札）
+  fs.mkdirSync(path.join(dir, '.claude'));
+  if (login) fs.writeFileSync(path.join(dir, '.claude/.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'fake-token', refreshToken: 'fake-refresh', expiresAt: Date.now() + 86400000, scopes: ['user:inference', 'user:profile'], subscriptionType: 'max' } }));
   let log = '', proc;
   const start = () => {
     proc = spawn(process.execPath, [path.join(ROOT, 'agent-server/server.mjs'), '--config', path.join(dir, 'agents.json'), '--key', path.join(dir, 'key')], {
-      env: { PATH: process.env.PATH, HOME: dir, CLAUDE_CONFIG_DIR: path.join(dir, '.claude'), ANTHROPIC_BASE_URL: ai.url, ANTHROPIC_API_KEY: 'fake-key', DISABLE_TELEMETRY: '1', SECRET_TOKEN: 'must-not-leak', NO_PROXY: '*', ...env }
+      env: { PATH: process.env.PATH, HOME: dir, CLAUDE_CONFIG_DIR: path.join(dir, '.claude'), ANTHROPIC_BASE_URL: ai.url, DISABLE_TELEMETRY: '1', SECRET_TOKEN: 'must-not-leak', NO_PROXY: '*', ...env }
     });
     proc.stdout.on('data', (d) => { log += d; }); proc.stderr.on('data', (d) => { log += d; });
     proc.done = new Promise((r) => proc.on('exit', (c) => r(c)));
@@ -39,6 +42,7 @@ async function owner(w) {
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     for (const x of m.type === 'batch' ? m.messages : [m]) {
+      if (x.type === 'snapshot') o.units = new Map(x.home.units.map((u) => [u.id, u]));
       if (x.type === 'snapshot') o.home = Object.fromEntries(x.home.requests.map((r) => [r.id, r]));
       if (x.type === 'patch') { x.home.requests.forEach((r) => { o.home[r.id] = r; }); (x.chat || []).forEach((c) => o.msgs.set(c.id, { ...c, _t: performance.now() })); o.stop = x.home.global_stop.active; }
       if (x.type === 'partial') o.partials.push({ ...x.message, _t: performance.now() });

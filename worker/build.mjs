@@ -30,7 +30,7 @@ export function createRules(P) {
 ${src}
 // ===== worker/rules/差し替え.js =====
 ${override}
-  return { ${all.join(', ')}, WK_SHEET_SCHEMAS, WK_AI_ACTIONS, WK_OWNER_ACTIONS };
+  return { ${all.join(', ')}, WK_SHEET_SCHEMAS, WK_AI_ACTIONS, WK_OWNER_ACTIONS, WK_AI_SEATS };
 }
 `;
 mkdirSync(join(here, 'src', 'generated'), { recursive: true });

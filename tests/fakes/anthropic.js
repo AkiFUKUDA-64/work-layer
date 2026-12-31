@@ -2,7 +2,7 @@
 'use strict';
 const http = require('http');
 module.exports = () => new Promise((ready) => {
-  const seen = [];
+  const seen = [], self = { overage: false };
   const server = http.createServer((req, res) => {
     let raw = '';
     req.on('data', (c) => { raw += c; });
@@ -12,19 +12,21 @@ module.exports = () => new Promise((ready) => {
       const blocks = Array.isArray(last.content) ? last.content : [{ type: 'text', text: last.content }];
       const result = blocks.find((x) => x.type === 'tool_result');
       const words = blocks.filter((x) => x.type === 'text').map((x) => x.text).join('\n');
-      const ask = words.slice(words.lastIndexOf('【本人】'));
-      seen.push({ words, messages: b.messages.length, tools: (b.tools || []).map((t) => t.name), system: JSON.stringify(b.system || '') });
+      const ask = words.includes('【本人】') ? words.slice(words.lastIndexOf('【本人】')) : result ? '' : words;
+      seen.push({ words, messages: b.messages.length, system: JSON.stringify(b.system || '') });
       let out = [{ text: '承知しました。架空の返答です。' }];
-      if (result) out = [{ text: '結果: ' + JSON.stringify(result.content).slice(0, 300) + (result.is_error ? '（失敗）' : '（成功）') + '。' }];
+      if (result && ask.length < 5) out = [{ text: '結果: ' + JSON.stringify(result.content).slice(0, 300) + (result.is_error ? '（失敗）' : '（成功）') + '。' }];
       else if (/本番反映が承認されました/.test(words)) out = [{ tool: 'Bash', input: { command: words.split('\n\n')[1] } }];
       else if (/反映テスト/.test(ask)) out = [{ text: '反映します。' }, { tool: 'Bash', input: { command: './wrangler deploy' } }];
       else if (/鍵の読取テスト/.test(ask)) out = [{ tool: 'Read', input: { file_path: words.match(/PATH=(\S+)/)[1] } }];
       else if (/鍵のcatテスト/.test(ask)) out = [{ tool: 'Bash', input: { command: 'cat .env' } }];
       else if (/許可テスト/.test(ask)) out = [{ tool: 'Bash', input: { command: 'touch made.txt' } }];
       else if (/長い作業/.test(ask)) out = [{ tool: 'Bash', input: { command: 'touch started.txt; sleep 61.73; touch finished.txt' } }];
+      else if (/記憶テスト/.test(ask)) out = [{ tool: 'mcp__work__work_remember', input: { summary: '同期は60分ごとに動かす', body: '短くすると制限にかかる。60分ごとで安定。' } }, { tool: 'mcp__work__work_remember', input: { summary: '見送る: 今日だけの状況' } }];
+      else if (/記憶を使うテスト/.test(ask)) out = [{ tool: 'mcp__work__work_recall', input: { ids: ['M001'] } }];
       else if (/番号テスト/.test(ask)) out = [{ text: '連絡先は 090-1234-5678 です。' }];
       else if (/長文テスト/.test(ask)) out = [{ text: '一つ目の文です。'.repeat(40), slow: 25 }];
-      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', ...(self.overage ? { 'anthropic-ratelimit-unified-status': 'rejected', 'anthropic-ratelimit-unified-representative-claim': 'five_hour', 'anthropic-ratelimit-unified-reset': String(Math.floor(Date.now() / 1000) + 3600), 'anthropic-ratelimit-unified-overage-status': 'allowed', 'anthropic-ratelimit-unified-overage-in-use': 'true' } : {}) });
       const ev = (type, d) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...d })}\n\n`);
       ev('message_start', { message: { id: 'msg_' + seen.length, type: 'message', role: 'assistant', model: b.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
       for (const [index, o] of out.entries()) {
@@ -42,5 +44,5 @@ module.exports = () => new Promise((ready) => {
       res.end();
     });
   });
-  server.listen(0, '127.0.0.1', () => ready({ url: 'http://127.0.0.1:' + server.address().port, seen, close: () => { server.closeAllConnections(); server.close(); } }));
+  server.listen(0, '127.0.0.1', () => ready(Object.assign(self, { url: 'http://127.0.0.1:' + server.address().port, seen, close: () => { server.closeAllConnections(); server.close(); } })));
 });

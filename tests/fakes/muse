@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// 偽の `muse serve`。@muse-code/sdk と本物の通信形式（MSP）で話す。ムニン役として、道具 work_route で担当を決める。
+// 偽の `muse serve`。@muse-code/sdk と本物の通信形式（MSP）で話す。
 'use strict';
-let mcp = null, n = 0;
+let n = 0;
 const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
 require('readline').createInterface({ input: process.stdin }).on('line', async (line) => {
   const m = JSON.parse(line), p = m.params || {};
@@ -9,17 +9,13 @@ require('readline').createInterface({ input: process.stdin }).on('line', async (
   if (m.id === undefined) return;
   const ok = (result) => out({ id: m.id, result });
   if (m.method === 'initialize') return ok(require('./muse_init.js'));
-  if (m.method === 'session/start') { mcp = p.config.mcpServers.work; return ok({ session: { sessionId: p.sessionId, modelId: null, activeTurnId: null }, history: { items: [] } }); }
+  if (m.method === 'session/start') { return ok({ session: { sessionId: p.sessionId, modelId: null, activeTurnId: null }, history: { items: [] } }); }
   if (m.method !== 'turn/start') return ok({});
   const turnId = p.commandId || p.turnId, sessionId = p.sessionId, item = 'i' + (++n);
   ok({ turnId });
-  const text = p.input.map((x) => x.text).join('\n');
   const emit = (method, params) => out({ method, params: { sessionId, ...params } });
-  if (/work_route で記録/.test(text)) {
-    await fetch(mcp.url, { method: 'POST', headers: { ...mcp.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'work_route', arguments: { assignee: 'Gemini' } } }) });
-  }
   emit('item/started', { item: { itemId: item, kind: 'agentMessage', revision: 1, status: 'inProgress', turnId, text: '' } });
-  emit('item/delta', { itemId: item, delta: '振り分けました。' });
-  emit('item/completed', { item: { itemId: item, kind: 'agentMessage', revision: 2, status: 'completed', turnId, text: '振り分けました。' } });
+  emit('item/delta', { itemId: item, delta: '承知しました。' });
+  emit('item/completed', { item: { itemId: item, kind: 'agentMessage', revision: 2, status: 'completed', turnId, text: '承知しました。' } });
   emit('turn/completed', { turnId, terminal: 'completed' });
 });
