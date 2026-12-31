@@ -38,6 +38,7 @@ npx wrangler deploy --env=
 | `ALLOWED_EMAIL` | ログインを許可する本人のメール |
 | `WORK_KEY_MUNIN` `WORK_KEY_HUGIN` `WORK_KEY_CLAUDE` `WORK_KEY_CLAUDE_CODE` `WORK_KEY_GEMINI` `WORK_KEY_ANTIGRAVITY` `WORK_KEY_GROK` | AI鍵。GASのスクリプトプロパティと同じ値にすれば、AI側はURLの変更だけで済む。使わないAIは省略可 |
 | `WORK_KEY_WATCH` | 見張り専用の読み取り鍵（32文字以上。5章） |
+| `WORK_KEY_HOST` | 常駐サーバー専用の鍵（32文字以上。`docs/常駐サーバー.md`）。未登録なら常駐サーバーはつながらない |
 | `KANRI_API_URL` `KANRI_BRIDGE_KEY` | 管理API連携（任意。GASと同じ値） |
 | `MIGRATION_KEY` | 移行中だけ使う32文字以上のランダム値。**未登録なら移行用の入口は閉じている** |
 | `DISCORD_WEBHOOK_WORK_APPROVAL` `DISCORD_WEBHOOK_WORK_GENERAL` `DISCORD_WEBHOOK_KADAI` | **切り替え直前（手順4-1）に登録**。先に入れるとリハーサル中の台帳から本物の通知が飛ぶ |

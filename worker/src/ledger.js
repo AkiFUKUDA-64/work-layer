@@ -4,6 +4,7 @@ import { Engine } from './engine.js';
 
 const AUTH_WAIT_MS = 10000;
 const MAX_WS_MESSAGE = 4096;
+const MAX_HOST_MESSAGE = 512 * 1024;
 
 export class WorkLedger extends DurableObject {
   constructor(ctx, env) {
@@ -36,9 +37,43 @@ export class WorkLedger extends DurableObject {
 
   /** 確定後の後始末: 画面へ配信 → 通知送信 → 次の起動予約 */
   after(r) {
-    if (r.frame) this.broadcast(r.frame);
+    this.toHost(r.host);
+    if (r.frame) { this.broadcast(r.frame); this.settle(); }
     if (r.notified) this.ctx.waitUntil(this.sendOutbox());
     this.ctx.waitUntil(this.scheduleWake());
+  }
+
+  // ---------- 常駐サーバー ----------
+  hostSocket() { return this.ctx.getWebSockets().find((ws) => (ws.deserializeAttachment() || {}).role === 'host') || null; }
+  agents() { const ws = this.hostSocket(); return ws ? ws.deserializeAttachment().agents : []; }
+  agentsFrame() { return { type: 'agents', online: !!this.hostSocket(), agents: this.agents() }; }
+  toHost(list) {
+    const ws = list && list.length ? this.hostSocket() : null;
+    if (ws) list.forEach((m) => send(ws, m));
+  }
+  /** 台帳が動くたびに、止めるべき実行を止め、始められる実行を始める */
+  settle() {
+    const r = this.engine.host((chat) => chat.settle(this.agents()));
+    this.toHost(r.host);
+    if (r.frame) this.broadcast(r.frame);
+  }
+  fromHost(ws, m) {
+    if (m.type === 'partial') {
+      const p = this.engine.chat.partial(m.run_id, m.item, m.text);
+      if (p && p.pii) this.after(this.engine.host((chat) => chat.guard(p.run, [p.text])));
+      else if (p) this.toOwners([{ type: 'partial', touched_units: [], message: p.message }]);
+      return;
+    }
+    if (m.type === 'event' && m.ev && Number.isInteger(m.n)) {
+      this.after(this.engine.host((chat) => chat.event(String(m.run_id), m.n, m.ev)));
+      send(ws, { type: 'ack', run_id: m.run_id, n: m.n });
+      return;
+    }
+    if (m.type === 'call') {
+      const r = this.engine.host((chat) => chat.tool(String(m.run_id), String(m.tool), m.params));
+      send(ws, { type: 'result', id: m.id, value: r.value });
+      this.after(r);
+    }
   }
 
   async sendOutbox() {
@@ -61,6 +96,7 @@ export class WorkLedger extends DurableObject {
   async alarm() {
     const r = this.engine.tick();
     if (r.frame) this.broadcast(r.frame);
+    this.settle();
     await this.sendOutbox();
   }
 
@@ -77,9 +113,24 @@ export class WorkLedger extends DurableObject {
 
   webSocketMessage(ws, raw) {
     let m;
-    try { m = raw.length <= MAX_WS_MESSAGE ? JSON.parse(raw) : null; } catch { m = null; }
-    if (!m || typeof m !== 'object') { ws.close(4400, '形式エラー'); return; }
     const at = ws.deserializeAttachment();
+    try { m = raw.length <= (at.role === 'host' ? MAX_HOST_MESSAGE : MAX_WS_MESSAGE) ? JSON.parse(raw) : null; } catch { m = null; }
+    if (!m || typeof m !== 'object') { ws.close(4400, '形式エラー'); return; }
+
+    if (at.role === 'host') { this.fromHost(ws, m); return; }
+    if (m.type === 'auth' && m.host === true) {
+      if (!this.engine.isHost(m.hkey)) { ws.close(4401, '認証エラー'); return; }
+      const old = this.hostSocket();
+      if (old) { const same = old.deserializeAttachment().instance === m.instance; old.serializeAttachment({ role: 'gone' }); try { old.close(same ? 1000 : 4409, '別の常駐サーバーがつながりました'); } catch { /* 切断済み */ } }
+      const agents = (Array.isArray(m.agents) ? m.agents : []).slice(0, 12).map((a) => ({ ai: String(a.ai).slice(0, 20), ready: a.ready === true, note: String(a.note || '').slice(0, 80) }));
+      ws.serializeAttachment({ role: 'host', instance: String(m.instance || '').slice(0, 40), agents });
+      send(ws, { type: 'hello' });
+      const live = (Array.isArray(m.live) ? m.live : []).map(String).slice(0, 50);
+      this.after(this.engine.host((chat) => chat.sync(live)));
+      this.settle();
+      this.toOwners([{ ...this.agentsFrame(), touched_units: [] }]);
+      return;
+    }
 
     if (m.type === 'auth' && m.watch === true) {
       if (!this.engine.isWatch(m.wkey)) { ws.close(4401, '認証エラー'); return; }
@@ -93,6 +144,7 @@ export class WorkLedger extends DurableObject {
       if (who.role === 'owner') {
         ws.serializeAttachment({ role: 'owner', session: this.engine.P.sha256(m.key), watch: null });
         send(ws, this.engine.snapshot());
+        send(ws, this.agentsFrame());
       } else {
         ws.serializeAttachment({ role: 'ai', name: who.name });
         this.toOwners(this.pushInbox([who.name], ws));
@@ -105,7 +157,11 @@ export class WorkLedger extends DurableObject {
     }
   }
 
-  webSocketClose(ws, code) { try { ws.close(code === 1005 || code === 1006 ? 1000 : code, '終了'); } catch { /* 切断済み */ } }
+  webSocketClose(ws, code) {
+    const wasHost = (ws.deserializeAttachment() || {}).role === 'host';
+    if (wasHost) { ws.serializeAttachment({ role: 'gone' }); this.toOwners([{ ...this.agentsFrame(), touched_units: [] }]); }
+    try { ws.close(code === 1005 || code === 1006 ? 1000 : code, '終了'); } catch { /* 切断済み */ }
+  }
   webSocketError() {}
 
   sessionAlive(hash) {

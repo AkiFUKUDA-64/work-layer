@@ -1,17 +1,20 @@
 // Service Worker：作業層PWAの静的ファイルのみキャッシュする（GAS API・Googleログイン・中継/eventsは素通し）。
-var CACHE = 'worklayer-v5';
+var CACHE = 'worklayer-v6';
 var ASSETS = [
   './',
   'index.html',
-  'config.js?v=5',
-  'js/api.js?v=5',
-  'js/events.js?v=5',
-  'js/live.js?v=5',
-  'js/auth.js?v=5',
-  'js/ops.js?v=5',
-  'js/work.js?v=5',
-  'js/app.js?v=5',
-  'css/app.css?v=5',
+  'classic.html',
+  'config.js?v=6',
+  'js/api.js?v=6',
+  'js/events.js?v=6',
+  'js/live.js?v=6',
+  'js/auth.js?v=6',
+  'js/ops.js?v=6',
+  'js/work.js?v=6',
+  'js/app.js?v=6',
+  'js/chat.js?v=6',
+  'css/app.css?v=6',
+  'css/chat.css?v=6',
   'manifest.webmanifest',
   'icons/icon-192.png',
   'icons/icon-512.png',
@@ -30,7 +33,7 @@ self.addEventListener('activate', function (e) {
   }).then(function () { return self.clients.claim(); }));
 });
 
-function keyOf(req) { return req.mode === 'navigate' ? 'index.html' : req; }
+function keyOf(req) { return req.mode !== 'navigate' ? req : /\/classic\.html$/.test(new URL(req.url).pathname) ? 'classic.html' : 'index.html'; }
 
 function fromNetwork(req) {
   return fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }).then(function (res) {
