@@ -20,6 +20,11 @@ export class WorkLedger extends DurableObject {
 
   // ---------- API ----------
   async command(body) {
+    if (body && body.action === 'wk_watch_note') {
+      const r = this.engine.watchNote(body);
+      if (r.frame) this.after(r);
+      return r.value;
+    }
     const fetched = new Map();
     for (let hop = 0; hop < 3; hop++) {
       const r = this.engine.execute(body, fetched);
@@ -76,6 +81,12 @@ export class WorkLedger extends DurableObject {
     if (!m || typeof m !== 'object') { ws.close(4400, '形式エラー'); return; }
     const at = ws.deserializeAttachment();
 
+    if (m.type === 'auth' && m.watch === true) {
+      if (!this.engine.isWatch(m.wkey)) { ws.close(4401, '認証エラー'); return; }
+      ws.serializeAttachment({ role: 'watch' });
+      send(ws, this.engine.watchView());
+      return;
+    }
     if (m.type === 'auth') {
       const who = this.engine.principal(m);
       if (!who) { ws.close(4401, '認証エラー'); return; }
@@ -115,6 +126,14 @@ export class WorkLedger extends DurableObject {
     }
     const targets = stopChanged ? [...online] : ais.filter((a) => online.has(a));
     this.toOwners([frame, ...this.pushInbox(targets)]);
+    this.toWatchers();
+  }
+
+  toWatchers() {
+    const socks = this.ctx.getWebSockets().filter((ws) => (ws.deserializeAttachment() || {}).role === 'watch');
+    if (!socks.length) return;
+    const view = JSON.stringify(this.engine.watchView());
+    socks.forEach((ws) => send(ws, view));
   }
 
   toOwners(frames) {
@@ -159,6 +178,7 @@ export class WorkLedger extends DurableObject {
       const r = this.engine.importLedger(body.ledger, body.replace === true);
       if (r.ok) {
         for (const ws of this.ctx.getWebSockets()) if ((ws.deserializeAttachment() || {}).role === 'owner') send(ws, this.engine.snapshot());
+        this.toWatchers();
         await this.scheduleWake();
       }
       return { status: r.ok ? 200 : 409, body: r };

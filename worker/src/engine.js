@@ -8,6 +8,7 @@ const READ_ACTIONS = new Set(['wk_home', 'wk_unit', 'wk_records', 'wk_graph', 'w
 const RECEIPT_TTL_MS = 7 * 86400000;
 const STREAM_KEEP = 20000;
 const OUTBOX_MAX_TRIES = 5;
+const WATCH = '見張り';
 const DISCORD_KEYS = ['DISCORD_WEBHOOK_WORK_APPROVAL', 'DISCORD_WEBHOOK_WORK_GENERAL', 'DISCORD_WEBHOOK_KADAI'];
 // 環境変数・シークレットからのみ読む設定。台帳には決して保存しない
 const ENV_ONLY = /^(?:ALLOWED_EMAIL|OAUTH_CLIENT_ID|WORK_DISCORD_PREFIX|KANRI_API_URL|KANRI_BRIDGE_KEY|DISCORD_WEBHOOK_\w+|WORK_KEY_.+)$/;
@@ -224,6 +225,53 @@ export class Engine {
   /** AI向けの受け箱（wk_next の一覧と同じ内容）。配った時点で「AIが受け取った」を記録する */
   inbox(ai) {
     return this.commit({ track: true, actor: ai }, () => this.rules.wkNext({}, ai));
+  }
+
+  // ---------- 見張り（読み取り専用の鍵 WORK_KEY_WATCH）。全AIの担当分・本人待ち・停止・承認待ちを1つの接続で見る ----------
+  isWatch(key) {
+    const want = String(this.env.WORK_KEY_WATCH || '');
+    return want.length >= 32 && typeof key === 'string' && this.rules.wkConstEq_(key, want);
+  }
+
+  /** 見張りに渡す現在の様子。noted = いまの状態・担当について、見張りが知らせ終えたか */
+  watchView() {
+    const { home } = this.snapshot();
+    const stoppedUnits = new Set(home.units.filter((u) => u.status === '停止').map((u) => u.id));
+    const noted = (id) => !!this.store.receivedBy(id, WATCH);
+    const open = home.requests.filter((r) => r.status !== '完了');
+    const waiting = new Set(open.filter((r) => r.status === 'あなた待ち').map((r) => r.id));
+    return {
+      type: 'watch', global_stop: !!home.global_stop.active,
+      requests: open.map((r) => ({
+        id: r.id, unit_name: r.unit_name, body: String(r.body || '').slice(0, 500), status: r.status, assignee: r.assignee,
+        next_step: r.next_step, unit_stopped: stoppedUnits.has(r.unit_id), noted: noted(r.id)
+      })),
+      // 依頼が「あなた待ち」なら依頼側の知らせで足りるため、承認だけ残っているものに限る
+      approvals: home.pending_gates.filter((g) => !g.expired && !g.tampered && !waiting.has(g.request_id))
+        .map((g) => ({ id: g.id, kind: g.kind_label || g.kind, target: String(g.target || '').slice(0, 200), noted: noted(g.id) }))
+    };
+  }
+
+  /** 見張りからの「知らせ終えた」。知らせている間に状態が変わっていたら記録しない（current: false） */
+  watchNote(body) {
+    if (!this.isWatch(body.wkey)) return { value: { ok: false, code: 'INVALID_WATCH_KEY', error: '見張りの鍵が正しくありません' } };
+    const p = body.params && typeof body.params === 'object' ? body.params : {};
+    return this.commit({ track: true, actor: WATCH }, () => {
+      const at = this.rules.wkNowIso_();
+      const r = this.store.findById('依頼', String(p.id || ''));
+      if (r) {
+        const current = r['状態'] === p.status && r['担当'] === p.assignee;
+        if (current) {
+          this.store.markReceived(r.id, WATCH, at);
+          if (p.delivered === true) this.store.markReceived(r.id, r['担当'], at);
+        }
+        return { ok: true, data: { current } };
+      }
+      const g = this.store.findById('承認', String(p.id || ''));
+      if (!g) return { ok: false, code: 'NOT_FOUND', error: '依頼・承認が見つかりません' };
+      this.store.markReceived(g.id, WATCH, at);
+      return { ok: true, data: { current: g['状態'] === '待ち' } };
+    });
   }
 
   // ---------- 時刻で変わるもの（30分超の振り分け待ち・承認期限・24時間停滞）と掃除 ----------

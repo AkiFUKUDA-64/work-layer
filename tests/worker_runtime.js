@@ -5,6 +5,7 @@ const fs = require('fs'), http = require('http'), path = require('path');
 const { execFileSync } = require('child_process');
 const ROOT = path.join(__dirname, '..'), WORKER = path.join(ROOT, 'worker');
 const KEYS = { 'ムニン': 'TEST_MUNIN_' + '1'.repeat(32), 'フギン': 'TEST_HUGIN_' + '2'.repeat(32) };
+const WATCH_KEY = 'TEST_WATCH_' + '7'.repeat(32);
 const MIGRATION_KEY = 'TEST_MIGRATION_' + '9'.repeat(32);
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
 
@@ -45,7 +46,7 @@ async function startWorker({ origin, persist, port = 0 }) {
     durableObjects: { LEDGER: { className: 'WorkLedger', useSQLite: true } },
     bindings: {
       ALLOWED_ORIGINS: origin, ALLOWED_EMAIL: 'owner@example.test', OAUTH_CLIENT_ID: 'fake-client', MIGRATION_KEY,
-      WORK_KEY_MUNIN: KEYS['ムニン'], WORK_KEY_HUGIN: KEYS['フギン'], DISCORD_WEBHOOK_WORK_APPROVAL: 'https://discord.example.test/approval', DISCORD_WEBHOOK_WORK_GENERAL: 'https://discord.example.test/general',
+      WORK_KEY_MUNIN: KEYS['ムニン'], WORK_KEY_HUGIN: KEYS['フギン'], WORK_KEY_WATCH: WATCH_KEY, DISCORD_WEBHOOK_WORK_APPROVAL: 'https://discord.example.test/approval', DISCORD_WEBHOOK_WORK_GENERAL: 'https://discord.example.test/general',
       KANRI_API_URL: 'https://kanri.example.test/exec', KANRI_BRIDGE_KEY: 'b'.repeat(64)
     },
     outboundService: async (req) => {
@@ -82,4 +83,4 @@ async function aiSocket(url, ai, key = KEYS[ai]) {
   };
   return { ws, got, closed, until };
 }
-module.exports = { servePage, startWorker, aiSocket, KEYS, MIGRATION_KEY };
+module.exports = { servePage, startWorker, aiSocket, KEYS, WATCH_KEY, MIGRATION_KEY };

@@ -37,6 +37,7 @@ npx wrangler deploy --env=
 |---|---|
 | `ALLOWED_EMAIL` | ログインを許可する本人のメール |
 | `WORK_KEY_MUNIN` `WORK_KEY_HUGIN` `WORK_KEY_CLAUDE` `WORK_KEY_CLAUDE_CODE` `WORK_KEY_GEMINI` `WORK_KEY_ANTIGRAVITY` `WORK_KEY_GROK` | AI鍵。GASのスクリプトプロパティと同じ値にすれば、AI側はURLの変更だけで済む。使わないAIは省略可 |
+| `WORK_KEY_WATCH` | 見張り専用の読み取り鍵（32文字以上。5章） |
 | `KANRI_API_URL` `KANRI_BRIDGE_KEY` | 管理API連携（任意。GASと同じ値） |
 | `MIGRATION_KEY` | 移行中だけ使う32文字以上のランダム値。**未登録なら移行用の入口は閉じている** |
 | `DISCORD_WEBHOOK_WORK_APPROVAL` `DISCORD_WEBHOOK_WORK_GENERAL` `DISCORD_WEBHOOK_KADAI` | **切り替え直前（手順4-1）に登録**。先に入れるとリハーサル中の台帳から本物の通知が飛ぶ |
@@ -76,7 +77,7 @@ GAS側の準備：
 4. 1分ほど待って `wkMigrateVerify` をもう一度実行し、**全項目一致**を確かめる。`NG` があれば3からやり直す。
 5. `config.js` の `BACKEND` を `'worker'` にして `main` へ反映する。`worker/` にも変更があるときは、画面の反映を確かめてからWorkerも再デプロイする（画面が先）。同時に版番号を上げる（`tests/version_test.js` が4ファイルの一致を確かめる）。
 6. 画面を開き直してログインする（接続先が変わるため1回だけ再ログインが必要）。右上が「即時同期」になれば完了。
-7. AI側をWorkerの常駐接続へ変える（5章）。古いURLへの書込は `LEDGER_MOVED` で拒否され、二重台帳にはならない。
+7. 見張りとAI側をWorkerへ変える（5章）。古いURLへの書込は `LEDGER_MOVED` で拒否され、二重台帳にはならない。
 8. 落ち着いたら `MIGRATION_KEY` を消す。切り戻すときは登録し直す。
 
 ```bash
@@ -87,38 +88,31 @@ GASプロジェクトとスプレッドシートは、切り戻しが不要と�
 
 ## 5. AI側の接続（見張りの常駐化）
 
-APIの形式はGAS版と同じで、URLを変えるだけでも動きます。ただし**定期的に取りに行く方式のままでは、AIが着手するまでの待ちは縮みません**。見張り（`work_layer_watch.py`）を次の手順で常駐接続に変えます。
+これまでの見張り（`work_layer_watch.py`）は**スプレッドシートを直接読む**作りのため、GASを凍結すると新しい依頼に気づけなくなります。Worker版につながる新しい `work_layer_watch.py` へ差し替えます（PC内のパスを含むため、このリポジトリには置かない）。
 
-`work_layer_watch.py` はこのリポジトリに無いため、差し込む部品 `worker/tools/work_layer_ws.py` を用意しました。Python 3.9以降の標準機能だけで動きます。
+準備：
 
-1. **先に画面の切り替え（4章の6）を終える。** 先に変えると、まだ使われていない台帳を見張ることになる。
-2. `work_layer_ws.py` を `work_layer_watch.py` と同じフォルダへ置く。
-3. 見張りの環境変数に `WORK_API`（WorkerのURL）・`WORK_AI`（例: `ムニン`）・`WORK_KEY`（そのAIの鍵）を設定する。鍵をコードに書かない。
-4. 「一定時間待つ → `wk_next` を呼ぶ → 新しい依頼なら起動する」の繰り返しを、次の形に置き換える。
+1. 32文字以上のランダムな鍵を作り、Workerの秘密値 `WORK_KEY_WATCH` に登録する。同じ値を見張りのフォルダの `work_layer_watch_key.local.txt` に保存する。
+2. 今の `work_layer_watch.py` の控えを取り、新しい `work_layer_watch.py` と `worker/tools/work_layer_ws.py` を同じフォルダへ置く。
+3. `python3 work_layer_watch.py --dry-run` で、投稿せずに内容だけ確かめる。
+4. 1分ごとの呼び出しはそのまま。最初の1回で常駐役が裏で起動する。
 
-```python
-import work_layer_ws as wl
+動き：
 
-for item in wl.new_items():                  # 届くまで待ち、届いたら即座に1件返す
-    wl.progress(item["id"], "起動しました")   # 画面の考え中の下に出る（任意）
-    launch(item)                             # いままでの起動処理。終わりを待たずに戻す
-```
+- 常駐役が変化を即時に受け取り、掲示板への投稿と本人への通知を行う。1分ごとの呼び出しは、常駐役の生存確認・起動し直しと、フギンを起こす `WAKE_HUGIN` 行の出力を受け持つ。
+- 画面の「（担当AI）が考え中」は、掲示板へ投稿できた時点、またはフギンを起こした時点で出る。投稿に失敗している間は「受け渡し中」のまま。
+- `WORK_KEY_WATCH` でできるのは、進行中の依頼・承認待ちの閲覧と「知らせ終えた」の記録だけ。送信・承認・作業開始はできない。
+- 承認後や差し戻しで同じ担当に戻ったときも知らせる。
+- 戻すときは、控えの `work_layer_watch.py` に戻して常駐役を止める（古い状態ファイルは変更していない）。
 
-1つの見張りで複数のAIを受け持つ場合は、AIごとにスレッドを分けて `wl.new_items(api=…, ai=…, key=…)` を呼びます。`progress` にも同じ3つを渡します。
+AIごとに受け取りたい場合は、`work_layer_ws.py` の `new_items()` を使います（`WORK_API`・`WORK_AI`・`WORK_KEY`）。見張り側から `wk_next` の `start: true` は呼ばないでください。起動されたAIと重なると「2回開始」で単位が止まります。
 
-5. 見張りを起動し直し、架空の依頼を1件送って、画面が「（担当AI）が考え中」になることを確かめる。
-
-守ること：
-
-- **見張りから `wk_next` の `start: true` を呼ばない。** 起動されたAIも呼ぶため、「同一依頼の2回開始」の停止基準で単位が止まる。
-- 切断・スリープ復帰・サーバー再起動では自動でつなぎ直し、その間に来た依頼もまとめて受け取る。定期確認は残さなくてよい。
-- 作業開始済みの依頼は、見張りを再起動しても起動し直さない。起動してからAIが開始を記録するまでの短い間に見張りを再起動した場合だけ、二重に起動することがある。
-- PCが眠っている間は受け取れない。
-- 元に戻すときは、置き換えた部分と接続先URLを戻す。
+AIが作業開始・報告・承認依頼に使うAPIのURLも、GASからWorkerへ変えます。
 
 通信の仕様（別の言語で作る場合）：
 
 - `GET /ws` へ接続し、最初に `{"type":"auth","ai":"ムニン","wkey":"…"}` を送る。以後、担当分の全体が `{"type":"inbox","items":[…]}` で届く。25秒ごとに文字列 `ping` を送ると `pong` が返る。
+- 見張りは `{"type":"auth","watch":true,"wkey":"…"}` で接続し、`{"type":"watch","requests":[…],"approvals":[…]}` を受け取る。知らせ終えたら `wk_watch_note {id, status, assignee, delivered}` を送る。
 - 切断コード `4401` は鍵の誤り（再接続しない）、`4408` は10秒以内に認証が無い、`4400` は形式エラー。
 - `wk_progress {request_id, text}` … 途中経過。画面の「考え中」の下に即時に出る。状態・担当は変えない。
 - `command_id`（任意・推奨）… 書込ごとに一意の文字列を付けると、応答が失われて再送しても二重に実行されない（7日間有効）。
@@ -184,6 +178,6 @@ Worker版で増えた分を失わないよう、必ずこの順で行います�
 - 実際のGASとスプレッドシートでの移行・照合・書き戻し（架空データの模擬環境では確認済み）
 - 実際のGoogleログイン・Discord通知・管理API連携をWorkerから呼ぶこと
 - iPhone実機での表示と、スリープ復帰後の再接続
-- 本物の `work_layer_watch.py` への組み込み（このリポジトリに無いため、部品単体で確認した）
-- 中継 `work-layer-relay` の `/notify` を誰が呼んでいるか（ソースがこのリポジトリに無い）。Worker版の画面は中継を使わない
+- 新しい `work_layer_watch.py` を本物のPC・掲示板・Discordで動かすこと（模擬の掲示板では確認済み）
+- 中継 `work-layer-relay` の `/notify` は以前の見張りが呼んでいた。Worker版の画面は中継を使わないため、新しい見張りは呼ばない
 - 移行後、Driveの `進捗/`・`記憶/` のファイルは更新されない（画面とAPIでは最新が見える。切り戻すと書き戻される）
