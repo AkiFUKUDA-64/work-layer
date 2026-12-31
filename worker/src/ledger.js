@@ -122,7 +122,7 @@ export class WorkLedger extends DurableObject {
       if (!this.engine.isHost(m.hkey)) { ws.close(4401, '認証エラー'); return; }
       const old = this.hostSocket();
       if (old) { const same = old.deserializeAttachment().instance === m.instance; old.serializeAttachment({ role: 'gone' }); try { old.close(same ? 1000 : 4409, '別の常駐サーバーがつながりました'); } catch { /* 切断済み */ } }
-      const agents = (Array.isArray(m.agents) ? m.agents : []).slice(0, 12).map((a) => ({ ai: String(a.ai).slice(0, 20), ready: a.ready === true, note: String(a.note || '').slice(0, 80) }));
+      const agents = (Array.isArray(m.agents) ? m.agents : []).slice(0, 12).map((a) => ({ ai: String(a.ai).slice(0, 20), ready: a.ready === true, note: String(a.note || '').slice(0, 80), launch: String(a.launch || '').slice(0, 40) }));
       ws.serializeAttachment({ role: 'host', instance: String(m.instance || '').slice(0, 40), agents });
       send(ws, { type: 'hello' });
       const live = (Array.isArray(m.live) ? m.live : []).map(String).slice(0, 50);

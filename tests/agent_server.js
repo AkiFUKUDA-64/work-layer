@@ -13,7 +13,7 @@ async function startAgents(apiUrl, { key = HOST_KEY, env = {}, api } = {}) {
   fs.writeFileSync(path.join(dir, 'agents.json'), JSON.stringify({
     api: apiUrl, folder: dir,
     agents: {
-      'フギン': claude, 'Claude': claude, 'Gemini': { type: 'acp', command: path.join(__dirname, 'fakes/acp_agent.js') },
+      'フギン': claude, 'Claude': { ...claude, chat: true }, 'Claude Code': claude, 'Antigravity': { type: 'acp', command: path.join(__dirname, 'fakes/agy'), args: ['acp'] }, 'Gemini': { type: 'acp', command: path.join(__dirname, 'fakes/acp_agent.js') },
       'ムニン': { type: 'muse', command: path.join(__dirname, 'fakes/muse') }, 'Grok': { type: 'acp', command: 'no-such-command' }
     }
   }));

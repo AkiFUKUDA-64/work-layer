@@ -6,8 +6,8 @@
 // ・AIへ台帳の鍵を渡さない。環境変数も必要なものだけに絞る
 // ・操作の許可は必ず作業層へ問い合わせる。通信が切れている間は何も許可しない
 // ・通信が60秒切れたら、停止の指示が届かないため、動いているAIを自分で止める
-import { readFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
-import { dirname, join, resolve, isAbsolute, delimiter, relative } from 'node:path';
+import { readFileSync, existsSync, mkdirSync, statSync, realpathSync } from 'node:fs';
+import { dirname, basename, join, resolve, isAbsolute, delimiter, relative } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -33,15 +33,29 @@ function which(cmd) {
   return '';
 }
 const DEFAULT_COMMAND = { muse: 'muse' };
+const real = (cmd) => { const p = cmd && which(cmd); return p ? realpathSync(p) : ''; };
+const exe = (c) => basename(c.command || DEFAULT_COMMAND[c.type] || c.type || '').replace(/\.(?:exe|cmd)$/i, '');
+/** 別の席を同じ起動先にする取り違えを止める。使用量が違う席へ黙って流れないようにする */
+function mixed(ai, c) {
+  const all = conf.agents, name = exe(c);
+  if (ai === 'Gemini' && /^(?:agy|antigravity)/i.test(name)) return 'Gemini席の起動先がAntigravityになっています';
+  if (ai === 'Antigravity' && /^gemini/i.test(name)) return 'Antigravityの起動先がGeminiになっています';
+  if ((ai === 'Gemini' && all.Antigravity) || (ai === 'Antigravity' && all.Gemini)) { const a = real(all.Gemini.command), b = real(all.Antigravity.command); if (a && a === b) return 'Gemini席とAntigravityが同じ起動先です'; }
+  if (ai === 'Claude' && all['Claude Code'] && c.type === all['Claude Code'].type) {
+    const same = (x) => JSON.stringify([real(x.command || 'claude'), !!x.chat, x.env || {}]);
+    if (same(c) === same(all['Claude Code'])) return 'Claude席とClaude Codeが同じ設定です。Claude席に "chat": true を付けてください';
+  }
+  return '';
+}
 const PROVIDERS = ['claude', 'muse', 'acp'];
 const agents = Object.entries(conf.agents || {}).map(([ai, c]) => {
   const cmd = c.command || DEFAULT_COMMAND[c.type] || '';
-  const note = !PROVIDERS.includes(c.type) ? '種類の指定が不正です' : c.type === 'acp' && !cmd ? 'command の指定が必要です' : cmd && !which(cmd) ? `${cmd} が見つかりません` : '';
-  return { ai, ready: !note, note };
+  const note = !PROVIDERS.includes(c.type) ? '種類の指定が不正です' : c.type === 'acp' && !cmd ? 'command の指定が必要です' : cmd && !which(cmd) ? `${cmd} が見つかりません` : mixed(ai, c);
+  return { ai, ready: !note, note, launch: exe(c) + (c.chat ? '（会話用）' : '') };
 });
 
 if (process.argv.includes('--check')) {
-  for (const a of agents) console.log(`${a.ready ? '起動できます' : '起動できません'}  ${a.ai}${a.note ? '（' + a.note + '）' : ''}`);
+  for (const a of agents) console.log(`${a.ready ? '起動できます' : '起動できません'}  ${a.ai} → ${a.launch}${a.note ? '（' + a.note + '）' : ''}`);
   const k = existsSync(keyFile) ? readFileSync(keyFile, 'utf8').trim() : '';
   console.log(k.length >= 32 ? '鍵ファイル: あり' : '鍵ファイル: ありません（host_key.local.txt）');
   process.exit(agents.some((a) => a.ready) && k.length >= 32 ? 0 : 1);
@@ -119,6 +133,7 @@ function start(run) {
   const c = conf.agents[run.ai];
   const abort = new AbortController();
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => ENV_KEEP.test(k) || (c.pass_env || []).includes(k)));
+  Object.assign(env, c.env || {});
   const cwd = home((conf.folders || {})[run.unit_id] || join(conf.folder || '~/work-layer', run.unit_id));
   const asks = new Map(), partials = new Map();
   let n = 0, produced = false, partialTimer = null, child = null, gateUsed = false, stopNote = '', askSeq = 0, settle;

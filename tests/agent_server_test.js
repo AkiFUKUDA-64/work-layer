@@ -1,5 +1,5 @@
 // 常駐サーバーの通し試験: 本物のClaude CLI（通信先だけ偽物）＋偽ACP＋偽Muse ＋ 本物のworkerd。すべて架空データ。
-// 実行: (cd worker && npm ci) && (cd agent-server && npm ci) && node tests/agent_server_test.js [組]   組 = a|b（省略で両方）
+// 実行: (cd worker && npm ci) && (cd agent-server && npm ci) && node tests/agent_server_test.js [組]   組 = a|b|c（省略で全部）
 'use strict';
 const fs = require('fs'), path = require('path'), assert = require('assert');
 const { startWorker, WATCH_KEY, KEYS } = require('./worker_runtime');
@@ -176,9 +176,55 @@ async function groupB() {
   } finally { await end().catch(() => {}); }
 }
 
+// 席の区別: Claude席／Claude Code、Gemini席／Antigravity
+async function groupC() {
+  const { h, o, end } = await setup();
+  try {
+    const of = (ai) => o.agents.agents.find((a) => a.ai === ai);
+    assert.deepStrictEqual([of('Gemini').launch, of('Antigravity').launch, of('Claude').launch, of('Claude Code').launch], ['acp_agent.js', 'agy', 'claude（会話用）', 'claude']);
+    ok('C1. 4つの席の起動先が別々に画面へ伝わる');
+
+    const { request_id: id } = await o.do('wk_chat_send', { unit_id: 'u_hakosuu', ai: 'Antigravity', text: '許可テスト' });
+    const ask = await o.until(() => o.of(id, 'ask').at(-1), 'Antigravityの許可待ち');
+    assert.strictEqual(ask.who, 'Antigravity');
+    await o.do('wk_chat_answer', { message_id: ask.id, decision: 'allow' }); await idle(o, id, 'コード制作');
+    assert.strictEqual(o.of(id, 'text').at(-1).text, 'コードを作りました。');
+    ok('C2. 名指しすればAntigravityがコード制作に動く。CLIが自動承認の状態でも、許可を尋ねる状態に戻す');
+
+    await o.do('wk_chat_send', { request_id: id, text: '続きの相談です' });
+    await o.until(() => o.of(id, 'text').at(-1).who === 'Claude Code', '会話用AIの返答'); await idle(o, id, '続き');
+    assert.strictEqual(o.of(id, 'text').filter((m) => m.who === 'Antigravity').length, 1);
+    const { request_id: n } = await o.do('wk_chat_send', { unit_id: 'u_latency', text: 'おまかせの相談です' });
+    await o.until(() => o.of(n, 'text').at(-1).who === 'Claude Code', 'おまかせ'); await idle(o, n, 'おまかせ後');
+    assert.ok(![...o.msgs.values()].some((m) => m.request_id === n && m.who === 'Antigravity'));
+    ok('C3. おまかせと名指しのない続きでは、ムニンが選ぼうとしてもAntigravityに回らない');
+
+    const { request_id: c } = await o.do('wk_chat_send', { unit_id: 'u_report', ai: 'Claude', text: '会話です' }); await idle(o, c, 'Claude席');
+    const seat = h.ai.seen.at(-1), code = h.ai.seen.find((s) => /Claude Code」です/.test(s.system));
+    assert.ok(/「Claude」です/.test(seat.system) && !seat.tools.some((t) => /^(?:Bash|Edit|Write|NotebookEdit)$/.test(t)), seat.tools.join());
+    assert.ok(code.tools.includes('Bash') && code.tools.includes('Edit'));
+    assert.strictEqual((await o.raw('wk_chat_send', { request_id: c, ai: 'Claude Code', text: 'x' })).code, 'INVALID_ASSIGNEE');
+    ok('C4. Claude席は会話用（編集・コマンドの道具なし）、Claude Codeはコード制作用。担当も互いに代わりにならない');
+
+    const check = (agents) => {
+      const f = path.join(h.dir, 'check.json'); fs.writeFileSync(f, JSON.stringify({ api: 'http://x', agents }));
+      const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '../agent-server/server.mjs'), '--check', '--config', f, '--key', path.join(h.dir, 'key')], { env: { PATH: h.dir + ':' + process.env.PATH, HOME: h.dir } });
+      return r.stdout.toString() + r.stderr;
+    };
+    for (const n of ['agy', 'gemini']) fs.writeFileSync(path.join(h.dir, n), '#!/bin/sh\n', { mode: 0o755 });
+    const agy = { type: 'acp', command: 'agy', args: ['acp'] }, gem = { type: 'acp', command: 'gemini', args: ['--acp'] }, cc = { type: 'claude' };
+    assert.ok(!/起動できません/.test(check({ Gemini: gem, Antigravity: agy, Claude: { ...cc, chat: true }, 'Claude Code': cc })));
+    assert.ok(/起動できません  Gemini .*Antigravityになって/.test(check({ Gemini: agy, Antigravity: agy })));
+    assert.ok(/起動できません  Antigravity .*Geminiになって/.test(check({ Gemini: gem, Antigravity: gem })));
+    fs.symlinkSync(path.join(h.dir, 'agy'), path.join(h.dir, 'other'));
+    assert.ok(/起動できません  Gemini .*同じ起動先/.test(check({ Gemini: { ...gem, command: 'other' }, Antigravity: agy })));
+    assert.ok(/起動できません  Claude .*同じ設定/.test(check({ Claude: cc, 'Claude Code': cc })));
+    ok('C5. 席の起動先を取り違えた設定では、その席を起動しない');
+  } finally { await end(); }
+}
+
 (async () => {
-  if (only !== 'b') await groupA();
-  if (only !== 'a') await groupB();
+  for (const [k, f] of [['a', groupA], ['b', groupB], ['c', groupC]]) if (!only || only === k) await f();
   console.log(ok.n + ' 件 ok');
   process.exit(0);
 })().catch((e) => { console.error('FAIL', e); process.exit(1); });

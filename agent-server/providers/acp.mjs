@@ -64,13 +64,16 @@ export async function run(ctx, conf) {
     const init = await request('initialize', { protocolVersion: 1, clientInfo: { name: 'work-layer', version: '1' }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
     const cap = init.agentCapabilities || {};
     const mcpServers = cap.mcpCapabilities && cap.mcpCapabilities.http ? [{ type: 'http', name: 'work', url: ctx.mcp.url, headers: [{ name: 'Authorization', value: ctx.mcp.authorization }] }] : [];
-    let prompt = ctx.run.full;
+    let prompt = ctx.run.full, opened = null;
     if (ctx.run.session && cap.loadSession) {
       replaying = true;
-      try { await request('session/load', { sessionId: ctx.run.session, cwd: ctx.cwd, mcpServers }); sessionId = ctx.run.session; prompt = ctx.run.prompt; } catch { /* 新しく始める */ }
+      try { opened = await request('session/load', { sessionId: ctx.run.session, cwd: ctx.cwd, mcpServers }); sessionId = ctx.run.session; prompt = ctx.run.prompt; } catch { /* 新しく始める */ }
       replaying = false;
     }
-    if (!sessionId) sessionId = (await request('session/new', { cwd: ctx.cwd, mcpServers })).sessionId;
+    if (!sessionId) { opened = await request('session/new', { cwd: ctx.cwd, mcpServers }); sessionId = opened.sessionId; }
+    // CLI側で自動承認の状態が選ばれていても、許可を尋ねる状態へ戻してから始める
+    const modes = opened && opened.modes;
+    if (modes && modes.currentModeId !== 'default' && (modes.availableModes || []).some((m) => m.id === 'default')) await request('session/set_mode', { sessionId, modeId: 'default' });
     ctx.session(sessionId);
     const r = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: ctx.run.system + '\n\n' + prompt }] });
     flush();

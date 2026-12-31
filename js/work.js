@@ -895,7 +895,7 @@
       var cands = unit.assignees.slice();
       if (unit.id === 'u_stock' && cands.indexOf('Claude') < 0) cands.push('Claude');
       h += '<div class="wk-assign-row">' +
-        '<select id="wkAssignSel">' + cands.map(function (a) { return '<option value="' + esc(a) + '">' + esc(a) + '</option>'; }).join('') + '</select>' +
+        '<select id="wkAssignSel">' + cands.map(function (a) { return '<option value="' + esc(a) + '">' + esc(seatName(a)) + '</option>'; }).join('') + '</select>' +
         '<button type="button" class="wk-btn wk-btn-secondary wk-btn-sm" id="wkAssignBtn" data-rid="' + esc(req.id) + '">代わり振り分け</button>' +
       '</div>';
     }
@@ -904,6 +904,12 @@
 
   // ---------- 考え中表示（AIの番になっている依頼は、必ず「いま何を待っているか」と経過時間を出す） ----------
   var THINKING = { '作業中': 1, '確認中': 1, '振り分け待ち': 1 };
+
+  // Claude席とClaude Code、Gemini席とAntigravityを取り違えないための表示名
+  function seatName(a) {
+    var s = ((state.home && state.home.ai_seats) || {})[a];
+    return s ? s.label + (s.code_only ? '（コード制作専用）' : '') : a;
+  }
 
   function isThinking(r) {
     var u = ((state.home && state.home.units) || []).filter(function (x) { return x.id === r.unit_id; })[0];
@@ -992,7 +998,7 @@
         '<span class="wk-badge ' + (STATUS_CLS[req ? req.status : u.status] || '') + '">' + esc(req ? req.status : u.status) + '</span>' +
         (req && req.stalled ? '<span class="wk-badge wk-st-stalled">停滞</span>' : '') +
       '</div>' +
-      '<div class="wk-det-sub">担当: ' + esc((u.assignees || []).join('・')) + (req ? (' ・ 依頼: ' + esc(req.id)) : '') + '</div>' +
+      '<div class="wk-det-sub">担当: ' + esc((u.assignees || []).map(seatName).join('・')) + (req ? (' ・ 依頼: ' + esc(req.id)) : '') + '</div>' +
     '</div>';
 
     h += '<div data-live="decision">' + decisionBlockHtml(req, u) + '</div>';
@@ -1091,7 +1097,7 @@
             '<span class="wk-badge ' + stCls + '">' + esc(u.display_status) + '</span>' +
           '</div>' +
           '<div class="wk-uc-ais">' + (u.assignees || []).map(function (a) {
-            return '<span class="wk-ai-chip">' + esc(a) + '</span>';
+            return '<span class="wk-ai-chip">' + esc(seatName(a)) + '</span>';
           }).join('') + (solo ? '<span class="wk-solo-tag">ソロ</span>' : '') + '</div>' +
           '<div class="wk-uc-line">' + esc(u.latest_line || '待機中') + '</div>' +
         '</button>';

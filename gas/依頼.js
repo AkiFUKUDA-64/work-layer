@@ -105,7 +105,8 @@ function wkHome(params) {
     approved_waiting_done: approvedWaitDoneOut,
     requests: enrichedReqs,
     units: enrichedUnits,
-    fields: WK_FIELDS
+    fields: WK_FIELDS,
+    ai_seats: WK_AI_SEATS
   };
 }
 
@@ -541,6 +542,7 @@ function wkNext(params, ai) {
         status: r['状態'],
         assignee: r['担当'],
         next_step: r['次の一手'],
+        routing_note: r['状態'] === '振り分け待ち' ? '担当候補: ' + wkParseAssignees_(u['担当']).map(function (a) { return a + '（' + wkSeat_(a).role + '）'; }).join('、') + '。コード制作専用の担当は、コードを作る依頼にだけ選ぶ' : '',
         start_count: Number(r['開始回数']) || 0,
         memories: mems.map(function (m) { return m.line; }),
         memory_ids: mems.map(function (m) { return m.id; }),

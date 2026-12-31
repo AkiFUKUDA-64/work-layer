@@ -75,6 +75,19 @@ var WK_AI_PROP_ALIASES = {
   'Grok': ['WORK_KEY_GROK', 'WORK_KEY_Grok']
 };
 
+// 席の区別。Claude席とClaude Code、Gemini席とAntigravityは別の担当（使用量・起動先とも別に扱う）。
+// code_only: コード制作だけに使う。会話の「おまかせ」や続きの返信では選ばれず、本人が名指ししたときだけ動く。
+var WK_AI_SEATS = {
+  'ムニン': { label: 'ムニン', use: 'chat', role: '振り分けと相談' },
+  'フギン': { label: 'フギン', use: 'chat', role: '実行と検証' },
+  'Claude': { label: 'Claude席', use: 'chat', role: '会話と文章。Claude Codeとは別の担当' },
+  'Claude Code': { label: 'Claude Code', use: 'code', role: 'コード制作。Claude席とは別の担当' },
+  'Gemini': { label: 'Gemini席', use: 'chat', role: '会話と文章。Antigravityとは別の担当で、使用量も別' },
+  'Antigravity': { label: 'Antigravity', use: 'code', code_only: true, role: 'コード制作専用。Gemini席とは別の担当で、使用量も別' },
+  'Grok': { label: 'Grok', use: 'chat', role: '会話と調べもの' }
+};
+function wkSeat_(ai) { return WK_AI_SEATS[ai] || { label: String(ai || ''), use: 'chat', role: '' }; }
+
 var WK_SHEET_SCHEMAS = {
   '単位': ['id', '分野', '名前', '担当', '状態', '停止理由'],
   '依頼': ['id', '単位id', '本文', '状態', '担当', '次の一手', '開始回数', '不合格連続数', '作成', '更新'],

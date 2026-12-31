@@ -95,6 +95,8 @@ export class Chat {
   }
   fail(code, msg) { throw this.rules.wkErr_(code, msg); }
 
+  codeOnly(ai) { return !!this.rules.wkSeat_(ai).code_only; }
+  label(ai) { return this.rules.wkSeat_(ai).label; }
   allowedAis(r) {
     const u = this.unit(r['単位id']);
     const list = u ? this.rules.wkParseAssignees_(u['担当']) : [];
@@ -131,8 +133,9 @@ export class Chat {
     // 会話機能より前に作られた依頼は、最初の本文を会話の1通目として引き継ぐ
     const t = this.threads.get(id) || { ai: '', sessions: {}, allow: [] };
     if (!this.threads.has(id)) this.put({ request_id: id, role: 'owner', kind: 'text', who: '本人', text: r['本文'], at: r['作成'] });
-    const next = ai || (this.allowedAis(r).includes(t.ai) ? t.ai : '');
-    this.saveThread(id, { ...t, ai: next || t.ai });
+    // コード制作専用のAIは、本人が毎回名指ししたときだけ。名指しのない続きはムニンが会話用のAIへ振り分ける
+    const next = ai || (this.allowedAis(r).includes(t.ai) && !this.codeOnly(t.ai) ? t.ai : '');
+    this.saveThread(id, { ...t, ai: next || (this.codeOnly(t.ai) ? '' : t.ai) });
 
     const busy = !!this.runOf(id);
     const m = this.put({ request_id: id, role: 'owner', kind: 'text', who: '本人', text });
@@ -252,7 +255,7 @@ export class Chat {
     const seen = t.sessions[ai] ? t.sessions[ai].seen : 0;
     const gate = purpose === 'work' ? this.approvedDeploy(r.id) : null;
     const task = purpose === 'verify' ? '次の会話の成果を検証し、必ず work_verify で合否を記録してください。合格は pass: true、不合格は pass: false と理由です。'
-      : purpose === 'route' ? `次の依頼の担当AIを1人選び、必ず work_route で記録してください。候補: ${this.allowedAis(r).join('、')}`
+      : purpose === 'route' ? `次の依頼の担当AIを1人選び、必ず work_route で記録してください。候補: ${this.allowedAis(r).filter((a) => !this.codeOnly(a)).map((a) => `${a}（${this.rules.wkSeat_(a).role}）`).join('、')}\nassignee には括弧の前の名前だけを書いてください。`
         : gate ? '本番反映が承認されました。次の内容を一字一句そのまま1回だけ実行し、結果を報告してください。\n\n' + gate.content : '';
     const fresh = all.filter((m) => m.seq > seen);
     const last = fresh.at(-1);
@@ -290,6 +293,7 @@ export class Chat {
       '- 個人情報（氏名・住所・電話番号・メールアドレスなど）と鍵・パスワードを、返答・コマンド・カードに書かない。検知されると全体が停止する。',
       '- 操作を断られたら、言い換えて再実行せず、理由を尋ねるか別の案を出す。',
       purpose === 'work' ? '- 検証を求められたときだけ work_report で成果を提出する。普段の返答では使わない。' : '',
+      this.codeOnly(r['担当']) ? '- あなたはコード制作専用です。コードを作る・直す・試す作業だけを行う。相談や雑談には答えず、「会話用のAIを選んで送ってください」とだけ返す。' : this.rules.wkSeat_(r['担当']).role ? '- あなたの役割: ' + this.rules.wkSeat_(r['担当']).role + '。' : '',
       item.memories && item.memories.length ? '関連する記憶:\n' + item.memories.join('\n') : ''
     ].filter(Boolean).join('\n');
   }
@@ -392,6 +396,7 @@ export class Chat {
     const p = { ...(params && typeof params === 'object' && !Array.isArray(params) ? params : {}), request_id: run.request_id };
     let res;
     try {
+      if (action === 'wk_route' && this.codeOnly(String(p.assignee || '').trim())) this.fail('CODE_ONLY_AI', p.assignee + ' はコード制作専用です。会話からの振り分けでは選べません（本人が名指しします）');
       const data = this.rules.wkDispatchAi_(action, p, run.ai);
       res = data && data.ok === false ? data : { ok: true, data };
     } catch (e) {
@@ -405,7 +410,7 @@ export class Chat {
     const base = { request_id: run.request_id, run_id: run.id };
     if (action === 'wk_gate') this.put({ ...base, role: 'ai', kind: 'gate', who: run.ai, text: String(p.content || p.what_changes || ''), data: { approval_id: res.data.approval_id } });
     if (action === 'wk_report') this.put({ ...base, role: 'ai', kind: 'note', who: run.ai, text: 'フギンの検証へ提出しました' });
-    if (action === 'wk_route') { const t = this.threads.get(run.request_id); this.saveThread(run.request_id, { ...t, ai: res.data.assignee }); this.note(run.request_id, `ムニンが ${res.data.assignee} に振り分けました`); }
+    if (action === 'wk_route') { const t = this.threads.get(run.request_id); this.saveThread(run.request_id, { ...t, ai: res.data.assignee }); this.note(run.request_id, `ムニンが ${this.label(res.data.assignee)} に振り分けました`); }
     if (action === 'wk_verify') this.note(run.request_id, (p.pass === true ? '検証に合格しました' : '検証は不合格でした') + (p.reason ? ': ' + String(p.reason).slice(0, 300) : ''));
     return res;
   }
