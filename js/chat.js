@@ -87,7 +87,7 @@
   function running(r) { return !!(r && r.chat && r.chat.state !== 'idle'); }
   function needsOwner(r) { return (r.chat && r.chat.state === 'ask') || (r.pending_gate && !r.pending_gate.expired && !r.pending_gate.tampered) || (r.approved_gate && r.approved_gate.kind !== 'deploy'); }
   function agentOf(ai) { return agents.agents.find(function (a) { return a.ai === ai; }); }
-  function seat(ai) { return (home && home.ai_seats && home.ai_seats[ai]) || { label: ai, use: 'chat' }; }
+  function seat(ai) { return (home && home.ai_seats && home.ai_seats[ai]) || { label: ai }; }
   function ready(ai) { var a = agentOf(ai); return !!(agents.online && a && a.ready); }
 
   function stateOf(r) {
@@ -217,8 +217,8 @@
     var a = agentOf(r.assignee);
     if (!agents.online) return '受け取りました。PCの常駐サーバーがつながると始まります。';
     var name = seat(r.assignee).label;
-    if (!a) return name + ' はPCの常駐サーバーに設定されていません。別のAIを選んで送ってください。';
-    return a.ready ? '開始します' : name + ' を起動できません（' + a.note + '）。別のAIを選んで送ってください。';
+    if (!a || !a.ready) return name + ' は今使えません' + (a && a.note ? '（' + a.note + '）' : '（常駐サーバーに設定がありません）') + '。別の担当では代用していません。変える場合は、担当を選んで送ってください。';
+    return '開始します';
   }
 
   // ---------- 入力欄 ----------
@@ -243,14 +243,13 @@
     if (!u) return;
     var names = u.assignees.slice();
     if (u.id === 'u_stock' && names.indexOf('Claude') < 0) names.push('Claude');
-    var talk = names.filter(function (n) { return !seat(n).code_only; }); // コード制作専用のAIは、自動では選ばない
-    var want = !force && $('aiSel').dataset.for === cur + u.id ? $('aiSel').value : r && r.chat && !seat(r.chat.ai).code_only ? r.chat.ai : pick[u.id];
-    if (want === undefined || (want && names.indexOf(want) < 0)) want = talk.find(ready) || talk[0] || names[0];
+    var want = !force && $('aiSel').dataset.for === cur + u.id ? $('aiSel').value : r && r.chat ? (seat(r.chat.ai).code_only || r.chat.ai === 'ムニン' ? '' : r.chat.ai) : undefined; // 新しい会話は「おまかせ」。Geminiなどの使用量を、選び直さないまま使い続けない
+    if (want === undefined || (want && names.indexOf(want) < 0)) want = names.length > 1 ? '' : names[0];
     var opts = names.map(function (n) {
       var s = seat(n), a = agentOf(n);
-      return { group: s.use === 'code' ? 'コード制作' : '会話', value: n, label: s.label + (s.code_only ? '（専用）' : '') + (ready(n) ? (a.launch && a.launch !== n ? ' — ' + a.launch : '') : '（未接続）') };
-    }).sort(function (a, b) { return (a.group === '会話' ? 0 : 1) - (b.group === '会話' ? 0 : 1); });
-    if (names.length > 1) opts.unshift({ group: '会話', value: '', label: 'おまかせ' + (ready('ムニン') ? '' : '（未接続）') });
+      return { group: s.code_only ? 'コード制作' : '調査・文案・相談', value: n, label: s.label + (ready(n) ? (a.launch ? ' — ' + a.launch : '') : agents.online ? '（使えません）' : '（未接続）') };
+    }).sort(function (a, b) { return (a.group === 'コード制作' ? 0 : 1) - (b.group === 'コード制作' ? 0 : 1); });
+    if (names.length > 1) opts.unshift({ value: '', label: 'おまかせ' + (ready('ムニン') ? '' : '（未接続）') });
     fill($('aiSel'), want, opts);
     $('aiSel').dataset.for = cur + u.id;
   }
@@ -332,8 +331,8 @@
     sending.push(s);
     input.value = ''; drafts[cur] = ''; errorText = '';
     if (!cur) pick.unit = u.id;
-    if (seat(ai).code_only) $('aiSel').dataset.for = '-'; // 送るたびに会話用のAIへ戻す
-    else { pick[u.id] = ai; write(PICK, pick); }
+    if (seat(ai).code_only) $('aiSel').dataset.for = '-'; // 送るたびに選択を戻す
+    write(PICK, pick);
     resize(); draw();
     $('scroll').scrollTop = $('scroll').scrollHeight;
     window.api('wk_chat_send', cur ? { request_id: cur, ai: ai, text: text } : { unit_id: u.id, ai: ai, text: text }).then(function (d) {

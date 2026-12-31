@@ -16,9 +16,10 @@ require('readline').createInterface({ input: process.stdin }).on('line', async (
   const text = p.input.map((x) => x.text).join('\n');
   const emit = (method, params) => out({ method, params: { sessionId, ...params } });
   if (/work_route で記録/.test(text)) {
-    // わざとコード制作専用のAIを先に選ぶ。作業層が断れば、次の候補を選ぶ
-    for (const assignee of ['Antigravity', 'Gemini', 'Claude Code']) {
-      const res = await fetch(mcp.url, { method: 'POST', headers: { ...mcp.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'work_route', arguments: { assignee } } }) });
+    // コードの依頼なら code: true で振り分ける。それ以外は、わざと宣言なしでコード制作専用のAIを先に選び、断られたら次の候補を選ぶ
+    const code = /コードを作って/.test(text.split('【本人】').at(-1));
+    for (const assignee of code ? [/Antigravity/.test(text.split('【本人】').at(-1)) ? 'Antigravity' : 'Claude Code'] : ['Antigravity', 'Claude Code', 'Gemini', 'ムニン']) {
+      const res = await fetch(mcp.url, { method: 'POST', headers: { ...mcp.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'work_route', arguments: code ? { assignee, code } : { assignee } } }) });
       if (!(await res.json()).result.isError) break;
     }
   }

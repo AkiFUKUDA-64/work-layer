@@ -542,7 +542,7 @@ function wkNext(params, ai) {
         status: r['状態'],
         assignee: r['担当'],
         next_step: r['次の一手'],
-        routing_note: r['状態'] === '振り分け待ち' ? '担当候補: ' + wkParseAssignees_(u['担当']).map(function (a) { return a + '（' + wkSeat_(a).role + '）'; }).join('、') + '。コード制作専用の担当は、コードを作る依頼にだけ選ぶ' : '',
+        routing_note: r['状態'] === '振り分け待ち' ? '担当候補: ' + wkParseAssignees_(u['担当']).map(function (a) { return a + '（' + wkSeat_(a).role + '）'; }).join('、') + '。コード制作専用の担当は、コードを作る・直す依頼にだけ code: true を付けて選ぶ' : '',
         start_count: Number(r['開始回数']) || 0,
         memories: mems.map(function (m) { return m.line; }),
         memory_ids: mems.map(function (m) { return m.id; }),
@@ -805,6 +805,9 @@ function wkRoute(params, ai) {
     if (r['単位id'] === 'u_stock' && allowed.indexOf('Claude') < 0) allowed.push('Claude');
     if (allowed.indexOf(assignee) < 0) {
       throw wkErr_('INVALID_ASSIGNEE', assignee + ' はこの単位の担当候補に含まれません');
+    }
+    if (wkSeat_(assignee).code_only && params.code !== true) {
+      throw wkErr_('CODE_ONLY_AI', assignee + ' はコード制作専用です。コードを作る・直す依頼なら code: true を付け、調査・文案・相談の依頼は ' + wkSeat_(assignee).pair + ' などを選んでください');
     }
 
     wkInvalidateApprovals_(st.ss, reqId, '再振り分け', ai, '');

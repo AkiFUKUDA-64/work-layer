@@ -35,23 +35,22 @@ function which(cmd) {
 const DEFAULT_COMMAND = { muse: 'muse' };
 const real = (cmd) => { const p = cmd && which(cmd); return p ? realpathSync(p) : ''; };
 const exe = (c) => basename(c.command || DEFAULT_COMMAND[c.type] || c.type || '').replace(/\.(?:exe|cmd)$/i, '');
-/** 別の席を同じ起動先にする取り違えを止める。使用量が違う席へ黙って流れないようにする */
+/** 頼んだ席の使用量だけが減るよう、起動先の取り違えを止める。使えない席を別のAIで代用しない */
 function mixed(ai, c) {
-  const all = conf.agents, name = exe(c);
-  if (ai === 'Gemini' && /^(?:agy|antigravity)/i.test(name)) return 'Gemini席の起動先がAntigravityになっています';
-  if (ai === 'Antigravity' && /^gemini/i.test(name)) return 'Antigravityの起動先がGeminiになっています';
-  if ((ai === 'Gemini' && all.Antigravity) || (ai === 'Antigravity' && all.Gemini)) { const a = real(all.Gemini.command), b = real(all.Antigravity.command); if (a && a === b) return 'Gemini席とAntigravityが同じ起動先です'; }
-  if (ai === 'Claude' && all['Claude Code'] && c.type === all['Claude Code'].type) {
-    const same = (x) => JSON.stringify([real(x.command || 'claude'), !!x.chat, x.env || {}]);
-    if (same(c) === same(all['Claude Code'])) return 'Claude席とClaude Codeが同じ設定です。Claude席に "chat": true を付けてください';
+  const name = exe(c), same = (o) => o && real(o.command) && real(o.command) === real(c.command);
+  if (ai === 'Claude') return 'PCから起動できるのはClaude Codeだけのため、Claudeとしては使えません';
+  if (ai === 'Gemini') {
+    if (c.type !== 'acp' || name !== 'gemini') return `起動先がGemini CLIではありません（${name}）`;
+    if (Object.entries(conf.agents).some(([k, o]) => k !== ai && same(o))) return '起動先の実体が別の担当と同じです';
   }
+  if (ai === 'Antigravity' && (/^gemini/i.test(name) || same(conf.agents.Gemini))) return '起動先がGemini CLIになっています';
   return '';
 }
 const PROVIDERS = ['claude', 'muse', 'acp'];
 const agents = Object.entries(conf.agents || {}).map(([ai, c]) => {
   const cmd = c.command || DEFAULT_COMMAND[c.type] || '';
   const note = !PROVIDERS.includes(c.type) ? '種類の指定が不正です' : c.type === 'acp' && !cmd ? 'command の指定が必要です' : cmd && !which(cmd) ? `${cmd} が見つかりません` : mixed(ai, c);
-  return { ai, ready: !note, note, launch: exe(c) + (c.chat ? '（会話用）' : '') };
+  return { ai, ready: !note, note, launch: exe(c) };
 });
 
 if (process.argv.includes('--check')) {
@@ -177,6 +176,7 @@ function start(run) {
     async permit(op) {
       if (abort.signal.aborted) return { allow: false, message: '停止しました' };
       op.outside = !!op.path && relative(cwd, resolve(cwd, op.path)).startsWith('..');
+      if (run.ai === 'Gemini' && ['command', 'edit', 'delete'].includes(op.kind)) return { allow: false, message: 'Gemini席は調査・文案・相談用です。編集・コマンドは実行できません。コードの依頼は、担当を「おまかせ」かコード制作の担当に変えて送るよう本人へ案内してください。' };
       const c = classify(op);
       if (c.need === 'none' && !op.outside) return { allow: true };
       if (run.gate && !gateUsed && op.kind === 'command' && op.command.trim() === run.gate.content.trim()) {

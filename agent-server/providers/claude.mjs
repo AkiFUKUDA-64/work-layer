@@ -28,7 +28,6 @@ async function turn(ctx, conf, resume, prompt) {
       cwd: ctx.cwd, env: ctx.env, abortController: abort, ...(resume ? { resume } : {}), ...(conf.model ? { model: conf.model } : {}),
       ...(conf.command ? { pathToClaudeCodeExecutable: ctx.which(conf.command) } : {}),
       systemPrompt: { type: 'preset', preset: 'claude_code', append: ctx.run.system },
-      ...(conf.chat ? { tools: ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch'] } : {}), // 会話用の席には、編集とコマンドの道具を渡さない
       permissionMode: 'default', settingSources: [], strictMcpConfig: true, includePartialMessages: true, // PCの設定にある自動許可を持ち込まない
       disallowedTools: ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'],
       mcpServers: { work: { type: 'http', url: ctx.mcp.url, headers: { Authorization: ctx.mcp.authorization } } },

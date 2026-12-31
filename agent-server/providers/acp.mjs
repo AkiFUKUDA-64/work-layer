@@ -62,6 +62,10 @@ export async function run(ctx, conf) {
   ctx.signal.addEventListener('abort', stop, { once: true });
   try {
     const init = await request('initialize', { protocolVersion: 1, clientInfo: { name: 'work-layer', version: '1' }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+    // 名乗りで相手を確かめてから使う。Gemini席は、本物のGemini CLI（gemini-cli）と確かめられなければ何も送らない
+    const who = String((init.agentInfo && init.agentInfo.name) || '');
+    if (ctx.run.ai === 'Gemini' && who !== 'gemini-cli') throw new Error(`起動先がGemini CLIだと確かめられないため止めました（名乗り: ${who || 'なし'}）。別の担当では代用していません`);
+    if (ctx.run.ai !== 'Gemini' && who === 'gemini-cli') throw new Error(`${ctx.run.ai} の起動先がGemini CLIだったため止めました。別の担当では代用していません`);
     const cap = init.agentCapabilities || {};
     const mcpServers = cap.mcpCapabilities && cap.mcpCapabilities.http ? [{ type: 'http', name: 'work', url: ctx.mcp.url, headers: [{ name: 'Authorization', value: ctx.mcp.authorization }] }] : [];
     let prompt = ctx.run.full, opened = null;

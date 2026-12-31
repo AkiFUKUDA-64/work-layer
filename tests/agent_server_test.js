@@ -20,7 +20,7 @@ const idle = (o, id, label) => o.until(() => o.home[id] && o.home[id].chat.state
 async function groupA() {
   const { w, h, o, end } = await setup();
   try {
-    assert.deepStrictEqual(o.agents.agents.filter((a) => !a.ready).map((a) => a.ai), ['Grok']);
+    assert.deepStrictEqual(o.agents.agents.filter((a) => !a.ready).map((a) => a.ai), ['Claude', 'Grok']);
     ok('A1. 起動できるAIが画面へ伝わる（コマンドが無いAIは不可と分かる）');
 
     // 会話と続き
@@ -104,14 +104,14 @@ async function groupB() {
   const { w, h, o, end } = await setup({ env: { WORK_LAYER_OFFLINE_STOP_MS: '700' } });
   try {
     // おまかせ → ムニン（Muse）が振り分け → Gemini（ACP）が起動
-    const { request_id: m } = await o.do('wk_chat_send', { unit_id: 'u_report', text: 'おまかせで許可テスト' });
+    const { request_id: m } = await o.do('wk_chat_send', { unit_id: 'u_hakosuu', text: 'コードを作ってください（Antigravityで許可テスト）' });
     const ask = await o.until(() => o.of(m, 'ask').find((x) => x.data.status === 'pending'), 'ACPの許可待ち');
-    assert.strictEqual(ask.who, 'Gemini');
+    assert.strictEqual(ask.who, 'Antigravity');
     await o.do('wk_chat_answer', { message_id: ask.id, decision: 'allow' });
     await idle(o, m, 'ACPの返答');
-    assert.ok(fs.existsSync(path.join(h.dir, 'u_report', 'acp.txt')));
-    assert.ok(o.of(m, 'text').some((x) => x.who === 'ムニン') && o.of(m, 'text').at(-1).text === 'ACPの返答です。');
-    ok('B1. おまかせはムニン（Muse方式）が振り分け、選ばれたGemini（ACP方式）が続けて起動する');
+    assert.ok(fs.existsSync(path.join(h.dir, 'u_hakosuu', 'acp.txt')));
+    assert.ok(o.of(m, 'text').some((x) => x.who === 'ムニン') && o.of(m, 'text').at(-1).text === 'コードを作りました。');
+    ok('B1. おまかせはムニン（Muse方式）が振り分け、選ばれたAntigravity（ACP方式）が続けて起動する');
 
     // 停止ボタンと追記
     const dir = path.join(h.dir, 'u_lms');
@@ -181,8 +181,8 @@ async function groupC() {
   const { h, o, end } = await setup();
   try {
     const of = (ai) => o.agents.agents.find((a) => a.ai === ai);
-    assert.deepStrictEqual([of('Gemini').launch, of('Antigravity').launch, of('Claude').launch, of('Claude Code').launch], ['acp_agent.js', 'agy', 'claude（会話用）', 'claude']);
-    ok('C1. 4つの席の起動先が別々に画面へ伝わる');
+    assert.deepStrictEqual([of('Gemini').launch, of('Antigravity').launch, of('Claude Code').launch, of('Claude').ready], ['gemini', 'agy', 'claude', false]);
+    ok('C1. 起動先が別々に伝わる。Claude席は、実体がClaude Codeになるため使えない扱い');
 
     const { request_id: id } = await o.do('wk_chat_send', { unit_id: 'u_hakosuu', ai: 'Antigravity', text: '許可テスト' });
     const ask = await o.until(() => o.of(id, 'ask').at(-1), 'Antigravityの許可待ち');
@@ -192,19 +192,46 @@ async function groupC() {
     ok('C2. 名指しすればAntigravityがコード制作に動く。CLIが自動承認の状態でも、許可を尋ねる状態に戻す');
 
     await o.do('wk_chat_send', { request_id: id, text: '続きの相談です' });
-    await o.until(() => o.of(id, 'text').at(-1).who === 'Claude Code', '会話用AIの返答'); await idle(o, id, '続き');
+    await o.until(() => o.of(id, 'text').at(-1).who === 'Gemini' && o.home[id].status === 'あなた待ち', '会話用AIの返答'); await idle(o, id, '続き');
     assert.strictEqual(o.of(id, 'text').filter((m) => m.who === 'Antigravity').length, 1);
+    const before = h.ai.seen.length;
+    await o.do('wk_chat_send', { request_id: id, ai: 'Claude Code', text: '許可テスト' });
+    const ask2 = await o.until(() => o.of(id, 'ask').length === 2 && o.of(id, 'ask').at(-1), 'Claude Codeの許可待ち');
+    assert.strictEqual(ask2.who, 'Claude Code');
+    await o.do('wk_chat_answer', { message_id: ask2.id, decision: 'allow' }); await idle(o, id, 'Claude Code');
+    assert.ok(h.ai.seen.slice(before).some((s) => /コード制作専用です/.test(s.system)));
+    const used = h.ai.seen.length;
+    await o.do('wk_chat_send', { request_id: id, text: 'もう一度相談です' });
+    await o.until(() => o.of(id, 'text').at(-1).who === 'Gemini' && o.home[id].status === 'あなた待ち', 'Claude Codeの後の続き'); await idle(o, id, '続き2');
+    assert.strictEqual(h.ai.seen.length, used, 'Claude Codeを呼んでいない');
     const { request_id: n } = await o.do('wk_chat_send', { unit_id: 'u_latency', text: 'おまかせの相談です' });
-    await o.until(() => o.of(n, 'text').at(-1).who === 'Claude Code', 'おまかせ'); await idle(o, n, 'おまかせ後');
-    assert.ok(![...o.msgs.values()].some((m) => m.request_id === n && m.who === 'Antigravity'));
-    ok('C3. おまかせと名指しのない続きでは、ムニンが選ぼうとしてもAntigravityに回らない');
+    await o.until(() => o.of(n, 'text').at(-1)?.who === 'Gemini' && o.home[n].status === 'あなた待ち', 'おまかせ'); await idle(o, n, 'おまかせ後');
+    assert.ok(![...o.msgs.values()].some((m) => m.request_id === n && ['Antigravity', 'Claude Code'].includes(m.who)));
+    ok('C3. おまかせと名指しのない続きでは、宣言なしにコード専用AIへ回らない。会話はGeminiが答える');
 
-    const { request_id: c } = await o.do('wk_chat_send', { unit_id: 'u_report', ai: 'Claude', text: '会話です' }); await idle(o, c, 'Claude席');
-    const seat = h.ai.seen.at(-1), code = h.ai.seen.find((s) => /Claude Code」です/.test(s.system));
-    assert.ok(/「Claude」です/.test(seat.system) && !seat.tools.some((t) => /^(?:Bash|Edit|Write|NotebookEdit)$/.test(t)), seat.tools.join());
-    assert.ok(code.tools.includes('Bash') && code.tools.includes('Edit'));
-    assert.strictEqual((await o.raw('wk_chat_send', { request_id: c, ai: 'Claude Code', text: 'x' })).code, 'INVALID_ASSIGNEE');
-    ok('C4. Claude席は会話用（編集・コマンドの道具なし）、Claude Codeはコード制作用。担当も互いに代わりにならない');
+    const { request_id: k } = await o.do('wk_chat_send', { unit_id: 'u_latency', text: 'コードを作ってください' });
+    await o.until(() => o.of(k, 'text').at(-1)?.who === 'Claude Code', 'ムニンの振り分け'); await idle(o, k, '振り分け後');
+    assert.ok(o.of(k, 'note').some((m) => /Claude Code に振り分けました（コード制作）/.test(m.text)));
+    const once = h.ai.seen.length;
+    await o.do('wk_chat_send', { request_id: k, text: 'これは相談です' });
+    await o.until(() => o.of(k, 'text').at(-1).who === 'Gemini' && o.home[k].status === 'あなた待ち', '振り分け後の相談'); await idle(o, k, '相談後');
+    assert.strictEqual(h.ai.seen.length, once);
+    await o.do('wk_chat_send', { request_id: k, text: '続けてコードを作ってください' });
+    await o.until(() => o.of(k, 'text').at(-1).who === 'Claude Code', 'コードの続き'); await idle(o, k, 'コードの続き後');
+    ok('C3b. ムニンがコード制作と判断した依頼は、コード専用AIへ振り分けて動く。続きは毎回ムニンが判断する');
+
+    const { request_id: x } = await o.do('wk_chat_send', { unit_id: 'u_report', ai: 'Gemini', text: '許可テスト' }); await idle(o, x, 'Gemini席');
+    assert.ok(o.of(x, 'ask').length === 0 && !fs.existsSync(path.join(h.dir, 'u_report/acp.txt')));
+    for (const u of o.units.values()) {
+      if (u.assignees.includes('Antigravity')) assert.ok(u.assignees.includes('Gemini'), u.name);
+      if (u.assignees.includes('Claude Code')) assert.ok(u.assignees.includes('Claude'), u.name);
+    }
+    ok('C3c. コード役がいる全単位にGemini／Claudeの席がある。Gemini席は編集・コマンドを実行できない');
+
+    const n0 = h.ai.seen.length;
+    const { request_id: c } = await o.do('wk_chat_send', { unit_id: 'u_report', ai: 'Claude', text: 'Claudeとして相談' }); await sleep(600);
+    assert.deepStrictEqual([o.home[c].assignee, o.home[c].status, o.home[c].chat.state, o.of(c).length, h.ai.seen.length], ['Claude', '作業中', 'idle', 1, n0]);
+    ok('C4. Claude席へ頼んでもClaude Codeは起動しない。代用せず待つ');
 
     const check = (agents) => {
       const f = path.join(h.dir, 'check.json'); fs.writeFileSync(f, JSON.stringify({ api: 'http://x', agents }));
@@ -213,14 +240,23 @@ async function groupC() {
     };
     for (const n of ['agy', 'gemini']) fs.writeFileSync(path.join(h.dir, n), '#!/bin/sh\n', { mode: 0o755 });
     const agy = { type: 'acp', command: 'agy', args: ['acp'] }, gem = { type: 'acp', command: 'gemini', args: ['--acp'] }, cc = { type: 'claude' };
-    assert.ok(!/起動できません/.test(check({ Gemini: gem, Antigravity: agy, Claude: { ...cc, chat: true }, 'Claude Code': cc })));
-    assert.ok(/起動できません  Gemini .*Antigravityになって/.test(check({ Gemini: agy, Antigravity: agy })));
-    assert.ok(/起動できません  Antigravity .*Geminiになって/.test(check({ Gemini: gem, Antigravity: gem })));
-    fs.symlinkSync(path.join(h.dir, 'agy'), path.join(h.dir, 'other'));
-    assert.ok(/起動できません  Gemini .*同じ起動先/.test(check({ Gemini: { ...gem, command: 'other' }, Antigravity: agy })));
-    assert.ok(/起動できません  Claude .*同じ設定/.test(check({ Claude: cc, 'Claude Code': cc })));
-    ok('C5. 席の起動先を取り違えた設定では、その席を起動しない');
+    assert.ok(!/起動できません/.test(check({ Gemini: gem, Antigravity: agy, 'Claude Code': cc })));
+    assert.ok(/起動できません  Gemini .*Gemini CLIではありません/.test(check({ Gemini: agy })));
+    assert.ok(/起動できません  Gemini .*Gemini CLIではありません/.test(check({ Gemini: cc })));
+    assert.ok(/起動できません  Antigravity .*Gemini CLIになって/.test(check({ Antigravity: gem })));
+    fs.unlinkSync(path.join(h.dir, 'gemini')); fs.symlinkSync(path.join(h.dir, 'agy'), path.join(h.dir, 'gemini'));
+    assert.ok(/起動できません  Gemini .*別の担当と同じ/.test(check({ Gemini: gem, Antigravity: agy })));
+    for (const x of [cc, gem, { type: 'acp', command: 'agy' }]) assert.ok(/起動できません  Claude /.test(check({ Claude: x })));
+    ok('C5. 起動先を取り違えた設定（別名のリンクも含む）では、その席を起動しない');
   } finally { await end(); }
+
+  // 名前は gemini でも、中身がAntigravityなら何も頼まずに止める
+  const t = await setup({ env: { FAKE_ACP_NAME: 'antigravity' } });
+  try {
+    const { request_id: id } = await t.o.do('wk_chat_send', { unit_id: 'u_report', ai: 'Gemini', text: '調べて' }); await idle(t.o, id, '偽物の検出');
+    assert.ok(t.o.of(id, 'text').length === 1 && t.o.of(id, 'note').some((m) => /Gemini CLIだと確かめられない.*代用していません/.test(m.text)));
+    ok('C6. 起動した相手がGemini CLIと名乗らなければ、依頼を送らずに止めて表示する');
+  } finally { await t.end(); }
 }
 
 (async () => {

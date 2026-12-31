@@ -13,7 +13,7 @@ async function startAgents(apiUrl, { key = HOST_KEY, env = {}, api } = {}) {
   fs.writeFileSync(path.join(dir, 'agents.json'), JSON.stringify({
     api: apiUrl, folder: dir,
     agents: {
-      'フギン': claude, 'Claude': { ...claude, chat: true }, 'Claude Code': claude, 'Antigravity': { type: 'acp', command: path.join(__dirname, 'fakes/agy'), args: ['acp'] }, 'Gemini': { type: 'acp', command: path.join(__dirname, 'fakes/acp_agent.js') },
+      'フギン': claude, 'Claude': claude, 'Claude Code': claude, 'Antigravity': { type: 'acp', command: path.join(__dirname, 'fakes/agy'), args: ['acp'] }, 'Gemini': { type: 'acp', command: path.join(__dirname, 'fakes/gemini') , pass_env: ['FAKE_ACP_NAME'] },
       'ムニン': { type: 'muse', command: path.join(__dirname, 'fakes/muse') }, 'Grok': { type: 'acp', command: 'no-such-command' }
     }
   }));
@@ -39,6 +39,7 @@ async function owner(w) {
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     for (const x of m.type === 'batch' ? m.messages : [m]) {
+      if (x.type === 'snapshot') o.units = new Map(x.home.units.map((u) => [u.id, u]));
       if (x.type === 'snapshot') o.home = Object.fromEntries(x.home.requests.map((r) => [r.id, r]));
       if (x.type === 'patch') { x.home.requests.forEach((r) => { o.home[r.id] = r; }); (x.chat || []).forEach((c) => o.msgs.set(c.id, { ...c, _t: performance.now() })); o.stop = x.home.global_stop.active; }
       if (x.type === 'partial') o.partials.push({ ...x.message, _t: performance.now() });

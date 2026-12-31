@@ -1276,6 +1276,15 @@ check('防御P) 完了・停止・会議欠損・再振り分け・検証不合�
   assert.strictEqual(h.rows('承認').filter(function (x) { return x.id === gRe.data.approval_id; })[0]['状態'], '無効');
   assert.strictEqual(h.ai('フギン', 'wk_claim', { approval_id: gRe.data.approval_id, content: 'bundle-old' }).code, 'NOT_APPROVED');
 
+  // 席の区別: 宣言のない振り分けではコード制作専用のAIへ行かず、会話役は必ず候補にいる
+  var sSeat = h.owner('wk_submit', { unit_id: 'u_hakosuu', body: '【架空】Geminiと話したい' });
+  ['Antigravity', 'Claude Code'].forEach(function (a) {
+    assert.strictEqual(h.ai('ムニン', 'wk_route', { request_id: sSeat.data.request.id, assignee: a }).code, 'CODE_ONLY_AI');
+  });
+  assert.strictEqual(h.ai('ムニン', 'wk_route', { request_id: sSeat.data.request.id, assignee: 'Gemini' }).ok, true);
+  var sCode = h.owner('wk_submit', { unit_id: 'u_hakosuu', body: '【架空】関数を作る' });
+  assert.strictEqual(h.ai('ムニン', 'wk_route', { request_id: sCode.data.request.id, assignee: 'Antigravity', code: true }).ok, true);
+
   // 4) 承認済み deploy を未受領のまま報告→検証不合格（wk_verify fail）で旧承認カードが無効化される
   var sVer = h.owner('wk_submit', { unit_id: 'u_materials', body: '【架空】検証不合格で旧承認無効化' });
   var gVer = h.ai('フギン', 'wk_gate', {

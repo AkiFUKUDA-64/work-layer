@@ -87,15 +87,15 @@ const SHOT = process.env.SHOT_DIR;
 
     await fresh('u_hakosuu');
     const seats = await b.js(`[...document.querySelectorAll('#aiSel optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)])`);
-    assert.deepStrictEqual(seats, [['会話', ['おまかせ', 'ムニン — muse']], ['コード制作', ['Antigravity（専用） — agy', 'Claude Code — claude']]]);
-    assert.notStrictEqual(await b.js(`document.getElementById('aiSel').value`), 'Antigravity');
+    assert.deepStrictEqual(seats, [['コード制作', ['Antigravity — agy', 'Claude Code — claude']], ['調査・文案・相談', ['Gemini席 — gemini', 'Claude席（使えません）', 'ムニン — muse']]]);
+    assert.strictEqual(await b.js(`document.getElementById('aiSel').value`), '');
     await b.js(`(() => { const s = document.getElementById('aiSel'); s.value = 'Antigravity'; s.dispatchEvent(new Event('change')); })()`);
     await b.until(`/コード制作専用/.test(document.getElementById('input').placeholder)`); await shot('7_Antigravity');
     await say('小さな関数を作って'); await b.until(`/コードを作りました/.test(document.getElementById('timeline').innerText)`, 10000); await idle();
-    assert.notStrictEqual(await b.js(`document.getElementById('aiSel').value`), 'Antigravity');
+    assert.strictEqual(await b.js(`document.getElementById('aiSel').value`), '');
     await fresh('u_report');
-    assert.ok(/Claude席 — claude（会話用）.*Gemini席 — acp_agent/s.test(await b.js(`document.getElementById('aiSel').textContent`)));
-    ok('7b. 席と起動先を分けて表示。Antigravityは自動で選ばれず、送るたびに会話用のAIへ戻る');
+await say('Claudeとして相談', 'Claude'); await b.until(`/Claude席 は今使えません.*代用していません/s.test(document.getElementById('timeline').innerText)`); await shot('8_Claude席');
+    ok('7b. 席と起動先を分けて表示。Antigravity・Claude Codeは自動で選ばれず、送った後はおまかせに戻る');
 
     await b.js(`window.confirm = () => true; document.getElementById('stopAll').click()`);
     await b.until(`/すべて停止中/.test(document.getElementById('banner').innerText)`);

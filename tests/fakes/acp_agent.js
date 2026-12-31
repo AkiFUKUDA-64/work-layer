@@ -11,7 +11,7 @@ const ask = (toolCall) => new Promise((r) => { wait.set(++id, r); out({ id, meth
 require('readline').createInterface({ input: process.stdin }).on('line', async (line) => {
   const m = JSON.parse(line);
   if (!m.method) { wait.get(m.id)(m.result); return; }
-  if (m.method === 'initialize') return out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false, mcpCapabilities: { http: true } } } });
+  if (m.method === 'initialize') return out({ id: m.id, result: { protocolVersion: 1, agentInfo: { name: process.env.FAKE_ACP_NAME || (AGY ? 'antigravity' : 'gemini-cli'), version: '0' }, agentCapabilities: { loadSession: false, mcpCapabilities: { http: true } } } });
   if (m.method === 'session/new') { cwd = m.params.cwd; mode = AGY ? 'bypass' : 'default'; return out({ id: m.id, result: { sessionId: 's1', ...(AGY ? { modes: { currentModeId: 'bypass', availableModes: [{ id: 'default', name: 'Default' }, { id: 'bypass', name: 'Bypass' }] } } : {}) } }); }
   if (m.method === 'session/set_mode') { mode = m.params.modeId; return out({ id: m.id, result: {} }); }
   if (m.method === 'session/cancel') { cancelled = true; return; }
@@ -24,6 +24,6 @@ require('readline').createInterface({ input: process.stdin }).on('line', async (
     if (r.outcome.optionId === 'y') fs.writeFileSync(path.join(cwd, 'acp.txt'), '');
     update({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: r.outcome.optionId === 'y' ? 'completed' : 'failed' });
   }
-  update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: AGY ? (/コード制作専用です/.test(m.params.prompt[0].text) ? 'コードを作りました。' : '役割の指示がありません') : 'ACPの返答です。' } });
+  update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: AGY ? (/コード制作専用です/.test(m.params.prompt[0].text) ? 'コードを作りました。' : '役割の指示がありません') : 'Geminiの返答です。' } });
   out({ id: m.id, result: { stopReason: cancelled ? 'cancelled' : 'end_turn' } });
 });
