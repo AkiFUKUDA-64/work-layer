@@ -1,0 +1,221 @@
+#!/usr/bin/env node
+// 作業層の常駐サーバー。このPCのAIを直接起動・管理し、作業層の画面とつなぐ。掲示板は使わない。
+//   node server.mjs           起動（Ctrl+C で終了。動いているAIも止める）
+//   node server.mjs --check   設定と、起動できるAIだけを確かめる（接続しない）
+// 構成は T3 Code（MIT, https://github.com/pingdotgg/t3code）にならう非公式の実装。同製品とは無関係。
+// ・AIへ台帳の鍵を渡さない。環境変数も必要なものだけに絞る
+// ・操作の許可は必ず作業層へ問い合わせる。通信が切れている間は何も許可しない
+// ・通信が60秒切れたら、停止の指示が届かないため、動いているAIを自分で止める
+import { readFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { dirname, join, resolve, isAbsolute, delimiter, relative } from 'node:path';
+import { homedir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { classify, signature, gateLabel } from './gate.mjs';
+import { startMcp } from './mcp.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const OFFLINE_STOP_MS = Number(process.env.WORK_LAYER_OFFLINE_STOP_MS || 60000);
+const KILL_AFTER_MS = 5000;
+const ENV_KEEP = /^(?:PATH|HOME|USER|LOGNAME|SHELL|LANG|LANGUAGE|LC_\w+|TERM|TMPDIR|TEMP|TMP|TZ|XDG_\w+|SystemRoot|ComSpec|PATHEXT|APPDATA|LOCALAPPDATA|USERPROFILE|(?:HTTPS?|NO|ALL)_PROXY|(?:https?|no|all)_proxy|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE)$/;
+
+const home = (p) => resolve(here, String(p).replace(/^~(?=$|\/)/, homedir()));
+const opt = (name, def) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : def; };
+const log = (...a) => console.log(new Date().toISOString().slice(0, 19), ...a);
+
+const confFile = home(opt('--config', join(here, 'agents.local.json')));
+const conf = JSON.parse(readFileSync(confFile, 'utf8'));
+const keyFile = home(opt('--key', join(here, 'host_key.local.txt')));
+
+function which(cmd) {
+  if (/[\\/]/.test(cmd) || cmd.startsWith('~')) { const p = home(cmd); return existsSync(p) ? p : ''; }
+  for (const d of (process.env.PATH || '').split(delimiter)) if (d && isAbsolute(d) && existsSync(join(d, cmd)) && statSync(join(d, cmd)).isFile()) return join(d, cmd);
+  return '';
+}
+const DEFAULT_COMMAND = { muse: 'muse' };
+const PROVIDERS = ['claude', 'muse', 'acp'];
+const agents = Object.entries(conf.agents || {}).map(([ai, c]) => {
+  const cmd = c.command || DEFAULT_COMMAND[c.type] || '';
+  const note = !PROVIDERS.includes(c.type) ? '種類の指定が不正です' : c.type === 'acp' && !cmd ? 'command の指定が必要です' : cmd && !which(cmd) ? `${cmd} が見つかりません` : '';
+  return { ai, ready: !note, note };
+});
+
+if (process.argv.includes('--check')) {
+  for (const a of agents) console.log(`${a.ready ? '起動できます' : '起動できません'}  ${a.ai}${a.note ? '（' + a.note + '）' : ''}`);
+  const k = existsSync(keyFile) ? readFileSync(keyFile, 'utf8').trim() : '';
+  console.log(k.length >= 32 ? '鍵ファイル: あり' : '鍵ファイル: ありません（host_key.local.txt）');
+  process.exit(agents.some((a) => a.ready) && k.length >= 32 ? 0 : 1);
+}
+const key = readFileSync(keyFile, 'utf8').trim();
+
+// ---------- 作業層との通信 ----------
+const instance = randomUUID();
+const runs = new Map();      // run_id → 実行
+const calls = new Map();     // 返事待ちの問い合わせ
+let ws = null, online = false, tries = 0, seq = 0, offlineTimer = null, quitting = false;
+
+const send = (m) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
+const wentOffline = () => {
+  online = false;
+  for (const f of calls.values()) f({ ok: false, code: 'OFFLINE', error: '作業層との通信が切れました' });
+  calls.clear();
+  offlineTimer ||= setTimeout(() => {
+    for (const r of runs.values()) if (!r.ended) { log('通信断のため停止', r.run.ai); r.stop('作業層との通信が切れたため止めました'); }
+  }, OFFLINE_STOP_MS);
+};
+
+function connect() {
+  const sock = ws = new WebSocket(conf.api.replace(/^http/, 'ws').replace(/\/+$/, '') + '/ws');
+  let heard = Date.now();
+  const ping = setInterval(() => { if (Date.now() - heard > 45000) sock.close(); else if (sock.readyState === 1) sock.send('ping'); }, 15000);
+  sock.onopen = () => sock.send(JSON.stringify({ type: 'auth', host: true, hkey: key, instance, agents, live: [...runs.keys()] }));
+  sock.onmessage = (e) => {
+    heard = Date.now();
+    if (e.data === 'pong') return;
+    const m = JSON.parse(e.data);
+    if (m.type === 'hello') {
+      online = true; tries = 0; clearTimeout(offlineTimer); offlineTimer = null;
+      log('作業層に接続しました。起動できるAI:', agents.filter((a) => a.ready).map((a) => a.ai).join('、') || 'なし');
+      for (const r of runs.values()) { r.unacked.forEach(send); r.resend(); }
+    } else if (m.type === 'ack') { const r = runs.get(m.run_id); if (r) r.ack(m.n); }
+    else if (m.type === 'result') { const f = calls.get(m.id); calls.delete(m.id); if (f) f(m.value); }
+    else if (m.type === 'run') { if (!runs.has(m.run.id)) start(m.run); }
+    else if (m.type === 'stop') { const r = runs.get(m.run_id); if (r) { if (r.ended) runs.delete(m.run_id); else r.stop(''); } }
+    else if (m.type === 'answer') { const r = runs.get(m.run_id); if (r) r.answer(m.ask_id, m.allow === true); }
+  };
+  sock.onclose = (e) => {
+    clearInterval(ping);
+    if (ws !== sock) return;
+    wentOffline();
+    if (e.code === 4401) { log('鍵が正しくありません。host_key.local.txt と WORK_KEY_HOST を確かめてください'); return quit(2); }
+    if (e.code === 4409) { log('別の常駐サーバーがつながったため終了します'); return quit(3); }
+    if (!quitting) setTimeout(connect, [300, 1000, 2000, 5000, 10000][Math.min(tries++, 4)]);
+  };
+  sock.onerror = () => {};
+}
+
+const call = (runId, tool, params) => new Promise((done) => {
+  if (!online) return done({ ok: false, code: 'OFFLINE', error: '作業層との通信が切れています' });
+  const id = ++seq;
+  calls.set(id, done);
+  send({ type: 'call', id, run_id: runId, tool, params });
+});
+
+// ---------- AIの実行 ----------
+const mcp = await startMcp(async (runId, tool, params) => {
+  const r = runs.get(runId);
+  return r && !r.abort.signal.aborted ? call(runId, tool, params) : { ok: false, error: 'この実行は終わっています' };
+});
+
+function killTree(child) {
+  const kill = (sig) => { try { process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch { /* 終了済み */ } } };
+  if (!child.pid || child.exitCode !== null) return;
+  kill('SIGTERM');
+  const t = setTimeout(() => kill('SIGKILL'), 2000);
+  child.once('exit', () => clearTimeout(t));
+}
+
+function start(run) {
+  const c = conf.agents[run.ai];
+  const abort = new AbortController();
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => ENV_KEEP.test(k) || (c.pass_env || []).includes(k)));
+  const cwd = home((conf.folders || {})[run.unit_id] || join(conf.folder || '~/work-layer', run.unit_id));
+  const asks = new Map(), partials = new Map();
+  let n = 0, produced = false, partialTimer = null, child = null, gateUsed = false, stopNote = '', askSeq = 0, settle;
+  const stopped = new Promise((r) => { settle = r; });
+
+  const self = {
+    run, abort, unacked: [], ended: false,
+    event(ev) { const m = { type: 'event', run_id: run.id, n: ++n, ev }; self.unacked.push(m); if (online) send(m); },
+    ack(k) { self.unacked = self.unacked.filter((m) => m.n > k); if (self.ended && !self.unacked.length) runs.delete(run.id); },
+    resend() { for (const [item, text] of partials) send({ type: 'partial', run_id: run.id, item, text }); },
+    answer(id, allow) { const f = asks.get(id.slice(run.id.length + 1)); if (f) f(allow); },
+    stop(note) {
+      if (abort.signal.aborted) return;
+      stopNote = note;
+      abort.abort();
+      for (const f of asks.values()) f(false);
+      setTimeout(() => { if (child) killTree(child); settle(); }, KILL_AFTER_MS).unref();
+    }
+  };
+  runs.set(run.id, self);
+
+  const flushPartial = () => {
+    partialTimer = null;
+    if (online) self.resend();
+  };
+  const describe = (op) => (op.kind === 'command' ? op.command : op.detail || [op.kind === 'edit' ? '編集' : op.kind === 'delete' ? '削除' : '読み取り', op.path && (relative(cwd, op.path) || op.path)].filter(Boolean).join(' '));
+
+  const ctx = {
+    run, cwd, env, mcp: mcp.open(run.id, run.purpose), signal: abort.signal, killTree, which: (x) => which(x) || x,
+    child: (p) => { child = p; },
+    produced: () => produced,
+    session: (id) => self.event({ kind: 'session', id }),
+    partial(item, text) {
+      produced = true;
+      partials.set(item, text);
+      partialTimer ||= setTimeout(flushPartial, Math.max(120, text.length / 40));
+    },
+    text(item, text) { produced = true; partials.delete(item); self.event({ kind: 'text', item, text }); },
+    step(item, op, status) { produced = true; self.event({ kind: 'step', item: 's' + item, title: describe(op), type: op.kind, status }); },
+    /** 操作の可否。承認ゲートの対象は承認カードへ、読み取り以外は本人への確認へ回す */
+    async permit(op) {
+      if (abort.signal.aborted) return { allow: false, message: '停止しました' };
+      op.outside = !!op.path && relative(cwd, resolve(cwd, op.path)).startsWith('..');
+      const c = classify(op);
+      if (c.need === 'none' && !op.outside) return { allow: true };
+      if (run.gate && !gateUsed && op.kind === 'command' && op.command.trim() === run.gate.content.trim()) {
+        const r = await call(run.id, 'work_claim', { approval_id: run.gate.approval_id, content: run.gate.content });
+        if (r.ok) { gateUsed = true; return { allow: true }; }
+        return { allow: false, message: '承認を使えませんでした: ' + (r.error || r.code) };
+      }
+      if (c.need === 'gate') {
+        const what = describe(op);
+        const r = await call(run.id, 'work_gate', {
+          kind: c.gate, target: what.slice(0, 120), what_changes: `${run.ai}が次の操作をしようとしました: ${what.slice(0, 1500)}`,
+          audit_result: '常駐サーバーが実行前に止めました（内容の監査はまだです）', rollback: 'まだ実行していないため、戻す操作はありません。却下すれば何も起きません', content: op.command || what
+        });
+        return { allow: false, message: r.ok ? `${gateLabel(c.gate)}には本人の承認が必要です。承認カードを出したので、ここで返答を終えてください。` : `${gateLabel(c.gate)}は承認なしに実行できません（${r.error || r.code}）` };
+      }
+      const id = 'ask' + (++askSeq);
+      const title = op.kind === 'command' ? 'コマンドの実行' : op.kind === 'edit' ? 'ファイルの編集' : op.kind === 'read' || op.kind === 'search' ? 'ファイルの読み取り' : (op.tool || '操作') + ' の使用';
+      const allow = await new Promise((done) => {
+        asks.set(id, done);
+        self.event({ kind: 'ask', item: id, title, detail: describe(op) + (op.outside ? '\n（作業フォルダの外）' : ''), signature: signature(op) });
+      });
+      asks.delete(id);
+      return allow ? { allow } : { allow, message: '本人が断りました' };
+    }
+  };
+
+  log('起動', run.ai, run.id);
+  (async () => {
+    let state = 'done', error = '';
+    try {
+      if (!c) throw new Error(run.ai + ' の起動設定がありません');
+      mkdirSync(cwd, { recursive: true });
+      const provider = await import(`./providers/${c.type}.mjs`);
+      const work = provider.run(ctx, c);
+      work.catch(() => {});
+      await Promise.race([work, stopped]);
+    } catch (e) { state = 'error'; error = String((e && e.message) || e).replaceAll(key, '***'); }
+    if (abort.signal.aborted) { state = 'stopped'; error = stopNote; }
+    clearTimeout(partialTimer);
+    ctx.mcp.close();
+    self.ended = true;
+    self.event({ kind: 'ended', state, error });
+    log('終了', run.ai, run.id, state);
+  })();
+}
+
+async function quit(code) {
+  if (quitting) return;
+  quitting = true;
+  for (const r of runs.values()) if (!r.ended) r.stop('常駐サーバーを終了したため止めました');
+  const end = Date.now() + KILL_AFTER_MS + 1500;
+  while ([...runs.values()].some((r) => !r.ended || (online && r.unacked.length)) && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+  process.exit(code);
+}
+process.on('SIGINT', () => quit(0));
+process.on('SIGTERM', () => quit(0));
+connect();

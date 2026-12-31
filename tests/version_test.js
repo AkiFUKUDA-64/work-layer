@@ -12,7 +12,7 @@ function read(rel) { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); }
 var versionJson = JSON.parse(read('version.json'));
 var configJs = read('config.js');
 var swJs = read('sw.js');
-var indexHtml = read('index.html');
+var indexHtml = read('index.html') + read('classic.html'); // 会話画面と以前の画面
 
 var vStr = versionJson && versionJson.v;
 var vMatch = typeof vStr === 'string' && vStr.match(/^v(\d+)$/);
@@ -55,7 +55,7 @@ ok('index.html のローカル CSS/JS 参照がすべて ?v=<版番号> を持�
     var vm = u.match(/^([^?]+)\?v=(\d+)$/);
     assert.ok(vm, 'index.html に ?v= 欠落または不正: ' + u);
     assert.strictEqual(vm[2], vNum, 'index.html 不一致: ' + u + ' (期待: ?v=' + vNum + ')');
-    htmlAssets.push(vm[1]);
+    if (htmlAssets.indexOf(vm[1]) < 0) htmlAssets.push(vm[1]);
   }
   assert.ok(htmlAssets.length > 0, 'index.html にローカル ?v= 付きアセットがありません');
 });

@@ -3,8 +3,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createRules } from './generated/rules.js';
 import { Store, TABLES } from './store.js';
+import { Chat, CHAT_ACTIONS } from './chat.js';
 
-const READ_ACTIONS = new Set(['wk_home', 'wk_unit', 'wk_records', 'wk_graph', 'wk_bridge_ops', 'wk_bridge_rules']);
+const READ_ACTIONS = new Set(['wk_home', 'wk_unit', 'wk_records', 'wk_graph', 'wk_bridge_ops', 'wk_bridge_rules', 'wk_chat_open']);
 const RECEIPT_TTL_MS = 7 * 86400000;
 const STREAM_KEEP = 20000;
 const OUTBOX_MAX_TRIES = 5;
@@ -41,6 +42,7 @@ export class Engine {
     this.rules = createRules(P);
     P.store = this.store = new Store(opts.db, this.rules.WK_SHEET_SCHEMAS);
     this.store.onEvent = (e) => { if (this.run_) this.run_.events.push(e); };
+    P.chat = this.chat = new Chat(this);
     this.projection = null;
   }
 
@@ -112,20 +114,24 @@ export class Engine {
     }
 
     const out = this.commit({ fetched, commandId, actor: who ? who.name : '', track: !!who }, () => {
-      const response = this.rules.doPost({ postData: { contents: JSON.stringify(body === undefined ? null : body) } });
+      const chat = Object.hasOwn(CHAT_ACTIONS, action) && (who || this.principal(body));
+      const response = chat && chat.role === 'owner' ? this.chat.command(action, body.params)
+        : this.rules.doPost({ postData: { contents: JSON.stringify(body === undefined ? null : body) } });
+      if (response && response.rollback) { delete response.rollback; throw new Rollback(response); }
       if (response && response.code === 'ERROR') throw new Rollback(response); // 想定外の失敗は途中書込を残さない
+      if (who && who.role === 'owner') this.chat.after(action, body.params || {}, response);
       if (receiptKey) {
         this.db.run('INSERT INTO receipts (id, fingerprint, at_ms, response) VALUES (?, ?, ?, ?)', receiptKey, fingerprint, this.now(), JSON.stringify(response));
       }
       return response;
     });
-    return { response: out.value, pending: out.pending, frame: out.frame, notified: out.notified };
+    return { response: out.value, pending: out.pending, frame: out.frame, notified: out.notified, host: out.host };
   }
 
   /** fn を1トランザクションで実行し、前後の画面データの差を記録・配信用フレームにする */
   commit(opts, fn) {
     if (opts.track && !this.projection) this.projection = this.tx(() => this.project());
-    const run = this.run_ = { fetched: opts.fetched || new Map(), events: [], pending: null, notified: false };
+    const run = this.run_ = { fetched: opts.fetched || new Map(), events: [], chat: [], host: [], pending: null, notified: false };
     let value, frame = null, next = null;
     try {
       this.tx(() => {
@@ -133,12 +139,14 @@ export class Engine {
         if (run.pending) throw new Rollback(null);
         if (opts.track) {
           next = this.project();
-          frame = this.record(this.projection, next, run.events, opts);
+          frame = this.record(this.projection, next, run, opts);
         }
       });
       if (next) this.projection = next;
     } catch (e) {
       this.store.reload();
+      this.chat.reload();
+      run.host = [];
       this.projection = null;
       frame = null;
       run.notified = false;
@@ -151,7 +159,7 @@ export class Engine {
     } finally {
       this.run_ = null;
     }
-    return { value, frame, notified: run.notified };
+    return { value, frame, notified: run.notified, host: run.host };
   }
 
   // ---------- 画面データ（投影）と差分 ----------
@@ -169,7 +177,7 @@ export class Engine {
     }
   }
 
-  record(prev, next, events, opts) {
+  record(prev, next, { events, chat }, opts) {
     const at = next.home.checked_at;
     const base = { at, actor: opts.actor || 'システム', command_id: opts.commandId || '' };
     const entries = events.map((e) => ({
@@ -194,13 +202,13 @@ export class Engine {
       entries.push({ ...base, type: 'global_stop', unit_id: 'ALL', data: next.home.global_stop });
     }
     const removed = [...prev.requests.keys()].filter((id) => !next.requests.has(id));
-    if (!entries.length && !reqs.length && !units.length && !removed.length && prev.rest === next.rest) return null;
+    if (!entries.length && !reqs.length && !units.length && !removed.length && !chat.length && prev.rest === next.rest) return null;
 
     const recorded = entries.map((e) => this.store.pushStream(e));
     next.home.stream_seq = this.store.seq();
     const h = next.home;
     return {
-      type: 'patch', seq: h.stream_seq, command_id: base.command_id, events: recorded,
+      type: 'patch', seq: h.stream_seq, command_id: base.command_id, events: recorded, chat,
       touched_units: [...new Set([...recorded.map((e) => e.unit_id), ...reqs.map((x) => x.after.unit_id), ...units.map((x) => x.after.id)])].filter(Boolean),
       affected_ais: [...new Set(reqs.flatMap((x) => [x.before && x.before.assignee, x.after.assignee]))].filter(Boolean),
       stop_changed: units.some((x) => x.before && x.before.status !== x.after.status) || prev.home.global_stop.active !== h.global_stop.active,
@@ -238,7 +246,8 @@ export class Engine {
     const { home } = this.snapshot();
     const stoppedUnits = new Set(home.units.filter((u) => u.status === '停止').map((u) => u.id));
     const noted = (id) => !!this.store.receivedBy(id, WATCH);
-    const open = home.requests.filter((r) => r.status !== '完了');
+    // 会話（常駐サーバーが直接起動する分）は、停止と承認だけを知らせる。起動や返答の知らせは出さない
+    const open = home.requests.filter((r) => r.status !== '完了' && (!r.chat || r.status === '停止'));
     const waiting = new Set(open.filter((r) => r.status === 'あなた待ち').map((r) => r.id));
     return {
       type: 'watch', global_stop: !!home.global_stop.active,
@@ -249,6 +258,7 @@ export class Engine {
       // 依頼が「あなた待ち」なら依頼側の知らせで足りるため、承認だけ残っているものに限る
       approvals: home.pending_gates.filter((g) => !g.expired && !g.tampered && !waiting.has(g.request_id))
         .map((g) => ({ id: g.id, kind: g.kind_label || g.kind, target: String(g.target || '').slice(0, 200), noted: noted(g.id) }))
+        .concat(this.chat.pendingAsks().map((a) => ({ id: a.id, kind: '操作の許可', target: `${a.title}: ${a.target}`.slice(0, 200), noted: noted(a.id) })))
     };
   }
 
@@ -268,11 +278,21 @@ export class Engine {
         return { ok: true, data: { current } };
       }
       const g = this.store.findById('承認', String(p.id || ''));
+      const ask = this.chat.asks.get(String(p.id || ''));
+      if (ask) { this.store.markReceived(ask.id, WATCH, at); return { ok: true, data: { current: true } }; }
       if (!g) return { ok: false, code: 'NOT_FOUND', error: '依頼・承認が見つかりません' };
       this.store.markReceived(g.id, WATCH, at);
       return { ok: true, data: { current: g['状態'] === '待ち' } };
     });
   }
+
+  // ---------- 常駐サーバー（AIプロセスを直接起動するPC側。鍵は WORK_KEY_HOST） ----------
+  isHost(key) {
+    const want = String(this.env.WORK_KEY_HOST || '');
+    return want.length >= 32 && typeof key === 'string' && this.rules.wkConstEq_(key, want);
+  }
+  /** 常駐サーバーからの1件を確定する */
+  host(fn) { return this.commit({ track: true, actor: '常駐サーバー' }, () => fn(this.chat)); }
 
   // ---------- 時刻で変わるもの（30分超の振り分け待ち・承認期限・24時間停滞）と掃除 ----------
   tick() {
@@ -297,6 +317,7 @@ export class Engine {
     for (const g of this.store.readRows('承認')) {
       if (g['状態'] === '待ち' || (g['状態'] === '承認済み' && !g['使用時刻'])) c.push(parse(g['期限']) + 1000);
     }
+    c.push(...this.chat.nextWakes());
     for (const o of this.db.all('SELECT MIN(next_ms) AS t FROM outbox')) if (o.t != null) c.push(Math.max(Number(o.t), now + 1000));
     const future = c.filter((t) => t > now);
     return future.length ? Math.min(...future) : null;

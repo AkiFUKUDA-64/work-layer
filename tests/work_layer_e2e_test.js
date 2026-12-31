@@ -269,13 +269,13 @@ function startServer(backend) {
         });
         return;
       }
-      let p = u.pathname === '/' ? '/index.html' : u.pathname;
+      let p = u.pathname === '/' ? '/classic.html' : u.pathname;
       const fp = path.join(WEB, p.replace(/^\/+/, ''));
       if (!fp.startsWith(WEB) || !fs.existsSync(fp)) { res.writeHead(404); res.end('not found'); return; }
       let data = fs.readFileSync(fp);
       if (p === '/config.js') {
         data = Buffer.from(data.toString('utf8').replace(/BACKEND: '\w+'/, "BACKEND: 'gas'").replace(/API_URL:\s*'[^']+'/, "API_URL: '/__api'").replace(/RELAY_URL:\s*'[^']*'/, "RELAY_URL: ''"));
-      } else if (p === '/index.html') {
+      } else if (p === '/classic.html') {
         data = Buffer.from(data.toString('utf8')
           .replace(/<script src="https:\/\/accounts\.google\.com\/gsi\/client"[^>]*><\/script>/, '')
           .replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, ''));

@@ -5,7 +5,13 @@
 
 ---
 
-## 画面構成（PWA / GitHub Pages 想定）
+## 会話画面と常駐サーバー（v6〜）
+
+本人はAIとの会話だけで作業を進めます。画面は「会話の一覧・会話・入力欄」だけで、判断が要るときは会話の中にカードが出ます。
+AIの起動・停止・許可は、PCで動く常駐サーバー（`agent-server/`）が直接受け持ち、掲示板は経由しません。導入は `docs/常駐サーバー.md`。
+構成と画面配置は [T3 Code](https://github.com/pingdotgg/t3code)（MIT）にならった非公式の実装で、同製品・T3 Tools Inc. とは無関係です（`THIRD_PARTY_NOTICES.md`）。
+
+## 以前の画面の構成（`classic.html`）
 
 - **ホーム**: 左に状態別依頼一覧（あなた待ち・停止・確認中・作業中・振り分け待ち・完了、24時間停滞印）、右に選択依頼の詳細。上部に承認待ち件数・停止中の機械件数・全停止ボタン。
 - **グループ一覧**: 確定正本 6分野 22単位（窓口6・学習7・生活3・機械層2・経済2・開発2）を一覧表示。
@@ -21,7 +27,8 @@
 ### フロントエンド（PWA）
 | ファイル | 役割 |
 |---|---|
-| `index.html` | アプリ本体HTML（CSP・Googleログイン・作業層ルート） |
+| `index.html` / `js/chat.js` / `css/chat.css` | 会話画面（CSP・Googleログイン） |
+| `classic.html` | 以前の画面。`BACKEND` を `gas` に戻したときは自動でこちらが開く |
 | `manifest.webmanifest` | PWA マニフェスト（表示名「作業層」） |
 | `sw.js` | Service Worker（静的ファイルキャッシュ） |
 | `version.json` / `config.js` | 版番号と公開設定（API URL・OAuthクライアントID） |
@@ -61,7 +68,18 @@
 | `worker/src/engine.js` / `store.js` | 1操作＝1トランザクション、受領記録（再送の二重実行防止）、差分の生成／SQLite保存 |
 | `worker/tools/work_layer_ws.py` | 見張り（AI側）の常駐接続。追加インストール不要 |
 
+### 常駐サーバー（`agent-server/` — 本人のPCで動かす）
+| ファイル | 役割 |
+|---|---|
+| `server.mjs` | 作業層との接続、AIの起動・停止・再送、許可の問い合わせ |
+| `gate.mjs` | 操作の分類（本番反映・削除・外部送信・購入・要確認・自動可） |
+| `mcp.mjs` | AIへ渡す道具（承認カード・報告・検証・振り分け） |
+| `providers/` | Claude（Agent SDK）・Muse Code（SDK）・ACP対応CLIの起動 |
+
+会話の台帳側は `worker/src/chat.js`。
+
 ### ドキュメント・試験
+- `docs/常駐サーバー.md`: 導入・本番反映・戻し方・限界・未確認事項
 - `docs/管理API連携とセットアップ手順.md`: 新規GASセットアップ、管理API側への最小連携追記、テストデプロイ条件、1手順ロールバック手順
 - `docs/Cloudflare移行手順.md`: 移行・件数照合・切り替え・切り戻し・速さの比較・未確認事項
 - `tests/version_test.js`: 版番号4ファイル整合チェック
@@ -87,6 +105,9 @@ WK_BACKEND=worker node tests/work_layer_test.js   # GAS版と同じ試験をClou
 node tests/worker_engine_test.js                  # 受領・差分・移行・照合・書き戻し
 node tests/worker_e2e_test.js                     # 実行環境workerd＋実Chrome
 node tests/ai_wait_test.js                        # 送信→担当AIの考え中表示（見張りの部品つき）
+node tests/gate_test.mjs                          # 操作の分類
+node tests/agent_server_test.js                   # 常駐サーバーの通し（先に cd agent-server && npm ci）
+node tests/chat_ui_e2e_test.js                    # 会話画面の通し（同上）
 node tests/bench_compare.js                       # 移行前後の速さの比較（数分）
 ```
 

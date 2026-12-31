@@ -1,4 +1,4 @@
-var APP_VERSION = 'v5';
+var APP_VERSION = 'v6';
 window.APP_CONFIG = {
   // 接続先の切り替えはこの1行だけ: 'gas'（従来のGAS＋スプレッドシート） / 'worker'（Cloudflare版の台帳）
   // 戻すときは 'gas' に戻す。手順は docs/Cloudflare移行手順.md（台帳の書き戻しを忘れないこと）

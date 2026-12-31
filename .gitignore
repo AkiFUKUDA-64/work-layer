@@ -5,3 +5,7 @@ node_modules/
 !.dev.vars.example
 worker/src/generated/
 __pycache__/
+
+agent-server/node_modules/
+agent-server/*.local.json
+agent-server/*.local.txt

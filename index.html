@@ -3,9 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://accounts.google.com/gsi/ https://*.workers.dev wss://*.workers.dev; img-src 'self' data: blob:; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="description" content="複数AIへの指示・状態・承認・記憶共有を一つの画面で扱う作業層アプリ">
-  <meta name="theme-color" content="#f2f2f7">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="description" content="AIと直接会話して作業を進める作業層アプリ">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fcfcfc">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="作業層">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -13,58 +14,64 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/app.css?v=5">
+  <link rel="stylesheet" href="css/chat.css?v=6">
   <script src="https://accounts.google.com/gsi/client" async></script>
-  <script src="config.js?v=5"></script>
-  <script src="js/api.js?v=5"></script>
-  <script src="js/events.js?v=5"></script>
-  <script src="js/live.js?v=5"></script>
-  <script src="js/auth.js?v=5"></script>
-  <script src="js/ops.js?v=5"></script>
-  <script src="js/work.js?v=5"></script>
-  <script src="js/app.js?v=5" defer></script>
+  <script src="config.js?v=6"></script>
+  <script src="js/api.js?v=6"></script>
+  <script src="js/live.js?v=6"></script>
+  <script src="js/auth.js?v=6"></script>
+  <script src="js/chat.js?v=6" defer></script>
 </head>
 <body>
-<header class="wl-header">
-  <div class="wl-header-inner">
-    <div class="wl-brand">
-      <span class="wl-brand-mark" aria-hidden="true">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="2.2"/><rect x="13" y="3" width="8" height="8" rx="2.2"/><rect x="3" y="13" width="8" height="8" rx="2.2"/><path d="M13 17h8"/><path d="M17 13v8"/></svg>
-      </span>
-      <h1 id="title">作業層</h1>
-    </div>
-    <div class="wl-header-right">
-      <span id="headerSync" class="wl-sync-chip hidden" role="status"></span>
-      <span id="headerVer" class="wl-ver"></span>
-      <button type="button" id="logoutBtn" class="wk-tbtn wk-tbtn-subtle hidden">ログアウト</button>
-    </div>
-  </div>
-</header>
+<main id="loginView" class="login" hidden>
+  <h1>作業層</h1>
+  <p id="loginNote" class="error" hidden></p>
+  <p>許可された Google アカウントでログインしてください。</p>
+  <div id="gsiBtn"></div>
+  <div id="loginMsg"></div>
+</main>
 
-<main id="bootView" class="wl-narrow">
-  <section class="wk-card wl-boot-card" aria-busy="true" aria-label="読み込み中">
-    <div class="wk-skel wk-skel-title" style="width:42%"></div>
-    <div class="wk-skel wk-skel-line" style="width:88%"></div>
-    <div class="wk-skel wk-skel-line" style="width:68%"></div>
-    <div class="wk-skel wk-skel-btn" style="width:100%;margin-top:14px"></div>
+<div id="appView" class="app" hidden>
+  <nav id="side" class="side" aria-label="会話の一覧">
+    <div class="side-top"><strong>作業層</strong><span id="conn" class="conn" role="status"></span></div>
+    <div class="side-tools">
+      <input id="search" type="search" placeholder="検索" aria-label="会話を検索" autocomplete="off">
+      <button id="newBtn" type="button" class="icon" aria-label="新しい会話" title="新しい会話"><svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+    </div>
+    <div id="list" class="list"></div>
+    <div class="side-foot">
+      <button id="stopAll" type="button" class="quiet">すべて止める</button>
+      <a class="quiet" href="classic.html">以前の画面</a>
+      <button id="logoutBtn" type="button" class="quiet">ログアウト</button>
+    </div>
+  </nav>
+
+  <section class="main">
+    <header class="head">
+      <button id="backBtn" type="button" class="icon back" aria-label="一覧へ戻る"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+      <div class="head-title"><span id="headUnit"></span><span id="headName"></span></div>
+      <details id="menu" class="menu" hidden>
+        <summary class="icon" aria-label="この会話の操作"><svg viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></summary>
+        <div class="menu-pop">
+          <button id="doneBtn" type="button">完了にする</button>
+          <button id="unitStopBtn" type="button">この単位を停止</button>
+        </div>
+      </details>
+    </header>
+    <div id="scroll" class="scroll"><div id="timeline" class="timeline" aria-live="polite"></div></div>
+    <div class="dock">
+      <div id="banner" class="banner" role="status" hidden></div>
+      <form id="composer" class="composer">
+        <textarea id="input" rows="1" placeholder="メッセージを入力" aria-label="メッセージ" maxlength="20000"></textarea>
+        <div class="bar">
+          <select id="unitSel" aria-label="作業の対象"></select>
+          <span class="grow"></span>
+          <select id="aiSel" aria-label="担当AI"></select>
+          <button id="sendBtn" type="submit" class="send" aria-label="送信"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+        </div>
+      </form>
+    </div>
   </section>
-</main>
-
-<main id="loginView" class="wl-narrow hidden">
-  <section class="wk-card wl-login-card">
-    <div class="wl-login-emblem" aria-hidden="true">
-      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="2.2"/><rect x="13" y="3" width="8" height="8" rx="2.2"/><rect x="3" y="13" width="8" height="8" rx="2.2"/><path d="M13 17h8"/><path d="M17 13v8"/></svg>
-    </div>
-    <h2 class="wl-login-title">作業層にサインイン</h2>
-    <p id="loginNote" class="wl-error hidden"></p>
-    <p class="wl-login-sub">許可された Google アカウントでログインしてください。セッションは 7 日間有効です。</p>
-    <div id="gsiBtn" class="wl-gsi"></div>
-    <div id="loginMsg" class="muted small"></div>
-  </section>
-</main>
-
-<main id="appView" class="wl-main hidden">
-  <div id="workPage"></div>
-</main>
+</div>
 </body>
 </html>

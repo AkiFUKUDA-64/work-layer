@@ -41,6 +41,8 @@ function wkHome(params) {
   home.requests.forEach(function (r) {
     r.last_event = P.store.lastEventOf(r.id);
     r.ai_received = r.assignee ? P.store.receivedBy(r.id, r.assignee) : null;
+    var c = P.chat ? P.chat.summary(r.id) : null;
+    if (c) r.chat = c;
   });
   home.stream_seq = P.store.seq();
   return home;
@@ -50,7 +52,10 @@ function wkHome(params) {
 function wkCheckOverdueRouting_(ss) { return P.run.projecting ? [] : gas_wkCheckOverdueRouting_(ss); }
 
 function wkNext(params, ai) {
+  // 会話は常駐サーバーだけが起動する。従来の受け箱からも始めると二重に作業するため渡さない
+  if (P.chat && P.chat.threads.has(String((params && params.request_id) || '').trim())) throw wkErr_('CHAT_THREAD', 'この依頼は常駐サーバーが直接起動します');
   var res = gas_wkNext(params, ai);
+  res.items = (res.items || []).filter(function (it) { return !P.chat || !P.chat.threads.has(it.id); });
   var st = wkStorage_();
   (res.items || []).forEach(function (it) {
     it.progress_md = wkReadProgressFile_(st, it.unit_id).content;
@@ -61,6 +66,7 @@ function wkNext(params, ai) {
 
 // ---------- 追加: 作業中の進捗報告（状態・担当・更新時刻は変えない。停滞判定や30分超判定を延ばさないため） ----------
 WK_AI_ACTIONS.push('wk_progress');
+WK_OWNER_ACTIONS.push('wk_chat_send', 'wk_chat_stop', 'wk_chat_answer', 'wk_chat_open');
 
 function wkDispatchAi_(action, params, ai) {
   if (action === 'wk_progress') return wkProgress(params, ai);
