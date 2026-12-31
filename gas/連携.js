@@ -78,10 +78,27 @@ function wkBridgeRuleDecide(params) {
 function wkSetupBridgeKey() {
   var props = wkProps_();
   if (props.getProperty(WK_PROP_KANRI_BRIDGE_KEY)) {
-    throw new Error(WK_PROP_KANRI_BRIDGE_KEY + ' は既に設定されています（上書きしません）');
+    throw new Error(WK_PROP_KANRI_BRIDGE_KEY + ' は既に設定されています（上書きしません。入れ替える場合は wkRotateBridgeKey を実行してください）');
   }
   var raw = wkRandomHex_(64);
   props.setProperty(WK_PROP_KANRI_BRIDGE_KEY, raw);
   console.log(WK_PROP_KANRI_BRIDGE_KEY + ' を設定しました（末尾4文字: ' + raw.slice(-4) + '）');
   return { ok: true, prop: WK_PROP_KANRI_BRIDGE_KEY, tail: raw.slice(-4) };
+}
+
+/** 引数なしヘルパ: 連携鍵 KANRI_BRIDGE_KEY を新しい値へローテーション（鍵本体はログに出さない） */
+function wkRotateBridgeKey() {
+  var props = wkProps_();
+  var raw = wkRandomHex_(64);
+  props.setProperty(WK_PROP_KANRI_BRIDGE_KEY, raw);
+  console.log(WK_PROP_KANRI_BRIDGE_KEY + ' をローテーションしました（末尾4文字: ' + raw.slice(-4) + '）。管理APIの WORK_BRIDGE_KEY も更新してください');
+  return { ok: true, prop: WK_PROP_KANRI_BRIDGE_KEY, tail: raw.slice(-4), rotated: true };
+}
+
+/** 引数なしヘルパ: 連携鍵 KANRI_BRIDGE_KEY を即時失効（削除） */
+function wkRevokeBridgeKey() {
+  var props = wkProps_();
+  props.deleteProperty(WK_PROP_KANRI_BRIDGE_KEY);
+  console.log(WK_PROP_KANRI_BRIDGE_KEY + ' を失効（削除）しました。管理API側の WORK_BRIDGE_KEY も削除してください');
+  return { ok: true, prop: WK_PROP_KANRI_BRIDGE_KEY, revoked: true };
 }

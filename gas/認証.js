@@ -89,6 +89,15 @@ function wkCheckOwnerSession_(sessionKey) {
   return false;
 }
 
+/** 引数なしヘルパ: 緊急時に全本人セッションを即時失効 */
+function wkRevokeAllSessions() {
+  return wkWithLock_(function () {
+    wkProps_().deleteProperty(WK_PROP_SESSIONS);
+    console.log('WORK_SESSIONS を全失効しました');
+    return { ok: true, revoked: true };
+  });
+}
+
 // ---------- AI鍵認証（WORK_KEY_<名前>） ----------
 
 function wkKnownAiNames_() {
@@ -140,16 +149,40 @@ function wkIsAiAction_(action) {
   return WK_AI_ACTIONS.indexOf(String(action || '')) >= 0;
 }
 
+function wkIsPlainObject_(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+/** 認証済みAIの入力不備・権限拒否・状態拒否を出来事シートへ安全に監査記録（生PIIは一切書かない） */
+function wkAuditAiReject_(ai, action, params, code) {
+  if (!ai || code === 'LOCK_BUSY' || code === 'PII_DETECTED') return;
+  try {
+    wkWithLock_(function () {
+      var st = wkStorage_();
+      var rawUnit = wkIsPlainObject_(params) ? (params.unit_id || '') : '';
+      var rawReq = wkIsPlainObject_(params) ? (params.request_id || params.approval_id || params.meeting_id || '') : '';
+      var safeUnit = wkSafeEventId_(rawUnit, '');
+      if (safeUnit === '[REDACTED]') safeUnit = '';
+      var safeReq = wkSafeEventId_(rawReq, '');
+      wkAppendEvent_(st.ss, safeUnit, safeReq, ai, '拒否(' + String(action || '') + ' / ' + String(code || 'ERROR') + ')');
+    });
+  } catch (ae) {}
+}
+
 function wkHandlePost_(body) {
-  if (!body || typeof body !== 'object') return null;
+  if (!wkIsPlainObject_(body)) return null;
   var action = String(body.action || '');
-  var params = (body.params && typeof body.params === 'object') ? body.params : {};
+  var hasParams = Object.prototype.hasOwnProperty.call(body, 'params') && body.params !== undefined;
+  var paramsValid = !hasParams || wkIsPlainObject_(body.params);
+  var params = (hasParams && wkIsPlainObject_(body.params)) ? body.params : {};
   var aiKey = typeof body.wkey === 'string' ? body.wkey
     : (typeof body.ai_key === 'string' ? body.ai_key
       : (typeof body.work_key === 'string' ? body.work_key : ''));
 
   // 本人専用操作（管理API連携を含む）はAIの鍵で必ず拒否
   if (wkIsOwnerAction_(action) && aiKey) {
+    var badAi = wkCheckAiKey_(params.ai || body.ai || '', aiKey);
+    if (badAi) wkAuditAiReject_(badAi, action, params, 'FORBIDDEN_AI_KEY');
     return { ok: false, code: 'FORBIDDEN_AI_KEY', error: '本人専用操作はAIの鍵では実行できません' };
   }
 
@@ -161,12 +194,21 @@ function wkHandlePost_(body) {
     if (!ai) {
       return { ok: false, code: 'INVALID_AI_KEY', error: 'AI鍵が正しくありません' };
     }
+    if (!paramsValid) {
+      wkAuditAiReject_(ai, action, null, 'INVALID_PARAMS');
+      return { ok: false, code: 'INVALID_PARAMS', error: 'params はJSONオブジェクトで指定してください' };
+    }
     try {
       var data = wkDispatchAi_(action, params, ai);
-      if (data && data.ok === false) return data;
+      if (data && data.ok === false) {
+        wkAuditAiReject_(ai, action, params, data.code || 'REJECTED');
+        return data;
+      }
       return { ok: true, data: data };
     } catch (e) {
-      return { ok: false, code: (e && e.code) || 'ERROR', error: String(e && e.message || e) };
+      var code = (e && e.code) || 'ERROR';
+      wkAuditAiReject_(ai, action, params, code);
+      return { ok: false, code: code, error: String(e && e.message || e) };
     }
   }
 

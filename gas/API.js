@@ -38,17 +38,20 @@ function doPost(e) {
   } catch (err) {
     return wkJson_({ ok: false, code: 'BAD_JSON', error: 'JSONを解析できませんでした' });
   }
-  if (!body || typeof body !== 'object') {
-    return wkJson_({ ok: false, code: 'BAD_REQUEST', error: 'リクエスト形式が不正です' });
+  if (!wkIsPlainObject_(body)) {
+    return wkJson_({ ok: false, code: 'BAD_REQUEST', error: 'リクエスト本体はJSONオブジェクトで指定してください' });
   }
 
   var action = String(body.action || '');
-  var params = (body.params && typeof body.params === 'object') ? body.params : {};
+  var hasParams = Object.prototype.hasOwnProperty.call(body, 'params') && body.params !== undefined;
 
   // 1. 本人ログイン／ログアウト
   if (action === 'login') {
+    if (hasParams && !wkIsPlainObject_(body.params)) {
+      return wkJson_({ ok: false, code: 'INVALID_PARAMS', error: 'params はJSONオブジェクトで指定してください' });
+    }
     try {
-      return wkJson_({ ok: true, data: wkLogin(params) });
+      return wkJson_({ ok: true, data: wkLogin(body.params || {}) });
     } catch (le) {
       return wkJson_({ ok: false, code: (le && le.code) || 'LOGIN_FAILED', error: String(le && le.message || 'login failed') });
     }
@@ -60,7 +63,7 @@ function doPost(e) {
     return wkJson_({ ok: true, data: { ok: true } });
   }
 
-  // 2. AI鍵入口（AI専用8アクション＋本人専用操作のAI鍵拒否）
+  // 2. AI鍵入口（AI専用8アクション＋本人専用操作のAI鍵拒否＋却下時監査記録）
   var aiRes = wkHandlePost_(body);
   if (aiRes !== null) return wkJson_(aiRes);
 
@@ -68,7 +71,11 @@ function doPost(e) {
   if (!wkCheckOwnerSession_(body.key)) {
     return wkEmpty_();
   }
+  if (hasParams && !wkIsPlainObject_(body.params)) {
+    return wkJson_({ ok: false, code: 'INVALID_PARAMS', error: 'params はJSONオブジェクトで指定してください' });
+  }
 
+  var params = body.params || {};
   var fn = WK_OWNER_DISPATCH[action];
   if (!fn) {
     return wkJson_({ ok: false, code: 'UNKNOWN_ACTION', error: '不明なアクションです: ' + action });

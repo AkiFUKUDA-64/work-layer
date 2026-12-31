@@ -1019,4 +1019,109 @@ check('防御M) 独立Googleログイン／セッション失効・管理API連�
   assert.ok(h.discordPosts[0].payload.content.indexOf('[テスト] ') === 0);
 });
 
+check('防御N) セッションハッシュ保存・不正JSON/欠落項目却下の監査記録・Discord承認/一般分離・連携鍵ローテーション/失効', function () {
+  var h = makeWorkHarness('2026-12-31T10:00:00+09:00');
+  h.ctx.wkInit();
+
+  // 1) セッション鍵は平文保存されず SHA-256 ハッシュのみ保存、API応答にも一切露出しない
+  var loginRes = h.post({ action: 'login', params: { credential: 'VALID_FAKE_TOKEN' } });
+  assert.strictEqual(loginRes.ok, true);
+  var rawSessionKey = loginRes.data.key;
+  var storedSessions = String(h.g.props.WORK_SESSIONS || '');
+  assert.strictEqual(storedSessions.indexOf(rawSessionKey), -1, '生セッション鍵を平文保存しないこと');
+  assert.ok(storedSessions.indexOf(h.ctx.wkSha256_(rawSessionKey)) >= 0, 'SHA-256ハッシュで保存されること');
+  var homeDump = JSON.stringify(h.post({ action: 'wk_home', key: rawSessionKey, params: {} }));
+  var recDump = JSON.stringify(h.post({ action: 'wk_records', key: rawSessionKey, params: {} }));
+  assert.strictEqual(homeDump.indexOf(rawSessionKey), -1);
+  assert.strictEqual(recDump.indexOf(rawSessionKey), -1);
+  assert.strictEqual(homeDump.indexOf(h.KEYS['フギン']), -1);
+  // wkRevokeAllSessions で即時全失効
+  assert.strictEqual(h.ctx.wkRevokeAllSessions().revoked, true);
+  assert.strictEqual(h.post({ action: 'wk_home', key: rawSessionKey, params: {} }).code, 'UNAUTHORIZED');
+  // 以降テスト用にオーナーセッションを再設定
+  var reSessions = {};
+  reSessions[h.ctx.wkSha256_(h.OWNER_KEY)] = { exp: Date.parse('2027-01-31T10:00:00+09:00'), created: '2026-12-31T10:00:00+09:00' };
+  h.g.props.WORK_SESSIONS = JSON.stringify(reSessions);
+
+  // 2) 不正JSON・配列body・非オブジェクトparams は例外を漏らさず拒否し、認証済みAI却下は出来事へ監査記録
+  var badJson = JSON.parse(h.ctx.doPost({ postData: { contents: '{invalid-json' } }).text);
+  assert.strictEqual(badJson.ok, false);
+  assert.strictEqual(badJson.code, 'BAD_JSON');
+  var arrBody = JSON.parse(h.ctx.doPost({ postData: { contents: '[]' } }).text);
+  assert.strictEqual(arrBody.ok, false);
+  assert.strictEqual(arrBody.code, 'BAD_REQUEST');
+
+  var badParamsRes = h.post({ action: 'wk_gate', wkey: h.KEYS['フギン'], ai: 'フギン', params: ['not-an-object'] });
+  assert.strictEqual(badParamsRes.code, 'INVALID_PARAMS');
+  var evsAfterBadParams = h.rows('出来事');
+  assert.ok(evsAfterBadParams.some(function (e) { return e['誰が'] === 'フギン' && e['何を'] === '拒否(wk_gate / INVALID_PARAMS)'; }), '非オブジェクトparams却下が出来事に記録されること');
+
+  var sub = h.owner('wk_submit', { unit_id: 'u_lms', body: '【架空】入力検証・監査記録テスト' });
+  var rid = sub.data.request.id;
+  var incRes = h.ai('フギン', 'wk_gate', { request_id: rid, kind: 'deploy', target: '', what_changes: 'c', audit_result: 'a', rollback: '' });
+  assert.strictEqual(incRes.code, 'INCOMPLETE_CARD');
+  assert.strictEqual(h.rows('承認').length, 0, '欠落項目で承認カードが書かれないこと');
+  var evsAfterInc = h.rows('出来事');
+  assert.ok(evsAfterInc.some(function (e) { return e['誰が'] === 'フギン' && e['依頼id'] === rid && e['何を'] === '拒否(wk_gate / INCOMPLETE_CARD)'; }), '欠落項目却下が出来事に記録されること');
+
+  // AI鍵による本人操作試行も出来事へ監査記録
+  var forbRes = h.ai('フギン', 'wk_decide', { approval_id: 'APR-DUMMY', decision: 'approve', hash: '0'.repeat(64) });
+  assert.strictEqual(forbRes.code, 'FORBIDDEN_AI_KEY');
+  assert.ok(h.rows('出来事').some(function (e) { return e['誰が'] === 'フギン' && e['何を'] === '拒否(wk_decide / FORBIDDEN_AI_KEY)'; }));
+
+  // 3) Discord Webhook の承認通知と一般通知を宛先分離＋未設定時フォールバック
+  var APPROVAL_URL = 'https://discord.example.test/webhook/approval-only';
+  var GENERAL_URL = 'https://discord.example.test/webhook/general-only';
+  h.g.props.DISCORD_WEBHOOK_WORK_APPROVAL = APPROVAL_URL;
+  h.g.props.DISCORD_WEBHOOK_WORK_GENERAL = GENERAL_URL;
+  h.discordPosts.length = 0;
+
+  // wk_gate（承認待ち）は承認通知先へ
+  var gAppr = h.ai('フギン', 'wk_gate', {
+    request_id: rid, kind: 'deploy', target: 'channel-split',
+    what_changes: 'c', audit_result: 'a', rollback: 'r', content: 'v1'
+  });
+  assert.strictEqual(gAppr.ok, true);
+  assert.strictEqual(h.discordPosts.length, 1);
+  assert.strictEqual(h.discordPosts[0].url, APPROVAL_URL);
+
+  // wk_verify(needs_owner:true)（あなた待ち）も承認通知先へ
+  var sub2 = h.owner('wk_submit', { unit_id: 'u_materials', body: '【架空】あなた待ち通知分離' });
+  h.ai('フギン', 'wk_next', { start: true, request_id: sub2.data.request.id });
+  h.ai('フギン', 'wk_report', { request_id: sub2.data.request.id, result: '完了' });
+  h.discordPosts.length = 0;
+  assert.strictEqual(h.ai('フギン', 'wk_verify', { request_id: sub2.data.request.id, pass: true, needs_owner: true }).ok, true);
+  assert.strictEqual(h.discordPosts.length, 1);
+  assert.strictEqual(h.discordPosts[0].url, APPROVAL_URL);
+
+  // wk_stop（全体停止）は一般通知先へ
+  h.discordPosts.length = 0;
+  assert.strictEqual(h.owner('wk_stop', { scope: 'global', reason: '一般通知確認' }).ok, true);
+  assert.strictEqual(h.discordPosts.length, 1);
+  assert.strictEqual(h.discordPosts[0].url, GENERAL_URL);
+  assert.strictEqual(h.owner('wk_resume', { scope: 'global' }).ok, true);
+
+  // 承認専用URL未設定時は一般通知先へフォールバック
+  delete h.g.props.DISCORD_WEBHOOK_WORK_APPROVAL;
+  h.discordPosts.length = 0;
+  var sub3 = h.owner('wk_submit', { unit_id: 'u_textbook', body: '【架空】フォールバック確認' });
+  h.ai('フギン', 'wk_gate', {
+    request_id: sub3.data.request.id, kind: 'send', target: 'fb-test',
+    what_changes: 'c', audit_result: 'a', rollback: 'r'
+  });
+  assert.strictEqual(h.discordPosts.length, 1);
+  assert.strictEqual(h.discordPosts[0].url, GENERAL_URL);
+
+  // 4) 連携鍵のローテーション＆失効ヘルパ
+  h.ctx.wkSetupBridgeKey();
+  var k1 = h.g.props.KANRI_BRIDGE_KEY;
+  var rot = h.ctx.wkRotateBridgeKey();
+  assert.strictEqual(rot.rotated, true);
+  assert.notStrictEqual(h.g.props.KANRI_BRIDGE_KEY, k1);
+  h.g.props.KANRI_API_URL = 'https://kanri.example.test/exec';
+  assert.strictEqual(h.owner('wk_bridge_ops', {}).data.connected, true);
+  assert.strictEqual(h.ctx.wkRevokeBridgeKey().revoked, true);
+  assert.strictEqual(h.owner('wk_bridge_ops', {}).data.connected, false);
+});
+
 console.log('\n全 ' + pass + ' 件の作業層 API・防御・連携試験に合格しました');

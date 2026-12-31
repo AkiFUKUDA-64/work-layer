@@ -38,15 +38,15 @@
 
 | ファイル | 役割 |
 |---|---|
-| `gas/定義.js` | 定数（シートスキーマ5種・確定正本22単位・6分野・状態順・承認4種・プロパティ名・TTL）と共通ユーティリティ（SHA-256・定数時間比較・数式無害化・JSONプロパティ） |
-| `gas/認証.js` | 本人Googleログイン（IDトークン検証・7日間セッション鍵）、AI鍵認証（`WORK_KEY_<名前>`）、本人専用操作のAI鍵拒否、引数なしAI鍵発行ヘルパ（`wkSetupAiKey*`） |
+| `gas/定義.js` | 定数（シートスキーマ5種・確定正本22単位・6分野・状態順・承認4種・Discord承認/一般Webhookプロパティ名・TTL）と共通ユーティリティ（SHA-256・定数時間比較・数式無害化・JSONプロパティ） |
+| `gas/認証.js` | 本人Googleログイン（IDトークン検証・7日間セッション鍵をSHA-256ハッシュ保存・`wkRevokeAllSessions`）、AI鍵認証（`WORK_KEY_<名前>`）、本人専用操作のAI鍵拒否、認証済みAI却下時の監査記録（`wkAuditAiReject_`）、引数なしAI鍵発行ヘルパ（`wkSetupAiKey*`） |
 | `gas/台帳.js` | `LockService` 直列化＋`finally` `flush()`、スプレッドシート「作業層_台帳」＆Drive `AI管理/作業層/` 自動初期化、1000行超自動拡張・文字列書式固定、出来事追記、`進捗/<単位id>.md` 自動上書き |
-| `gas/通知.js` | Discord 1行通知（`DISCORD_WEBHOOK_KADAI`・テスト接頭辞 `WORK_DISCORD_PREFIX`・通知前PII遮断）、全入口PII検知（日付＋電話番号巻き戻し・ひらがな市区住所・誤停止回避）、全体停止トリガー、30分超振り分け待ち監視 |
+| `gas/通知.js` | Discord 1行通知（承認通知 `DISCORD_WEBHOOK_WORK_APPROVAL` と一般通知 `DISCORD_WEBHOOK_WORK_GENERAL` / `DISCORD_WEBHOOK_KADAI` を分離・テスト接頭辞 `WORK_DISCORD_PREFIX`・通知前PII遮断）、全入口PII検知、全体停止トリガー、30分超振り分け待ち監視 |
 | `gas/記憶.js` | Drive `記憶/索引.md` ＆ `<記憶id>.md` の読み書き（ムニン専用・本人承認不要）、関連記憶最大10行添付、共有強さ $S(a,b)$（半減期14日・同日重複排除）、2D記憶グラフ用データ生成（`wk_graph`） |
 | `gas/承認.js` | 承認カード発行（`wk_gate`・4種のみ・deploy中身必須・非文字列拒否）、台帳外本人承認証明（`approved_by_owner`）＋改ざん検証、本人判断（`wk_decide`）、実行済み・確認待ち完了（`wk_done`）、フギン専用1回受領（`wk_claim`） |
 | `gas/依頼.js` | 画面読込（`wk_home`/`wk_unit`/`wk_records`）、指示入口（`wk_submit`・ソロ直行／複数ムニン振り分け）、代わり振り分け・復帰（`wk_assign`）、停止・再開（`wk_stop`/`wk_resume`）、AI受け箱（`wk_next`・2回開始停止）・報告（`wk_report`・原子記憶検証）・検証（`wk_verify`・3回不合格停止）・振り分け（`wk_route`）・会議欠損停止（`wk_missing`） |
-| `gas/連携.js` | 管理API（旧: 一括管理API）との最小連携（`wk_bridge_ops`・`wk_bridge_rules`・`wk_bridge_rule_decide`）。本人専用・未設定時は安全に未連携動作 |
-| `gas/API.js` | Webアプリ入口（`doGet` / `doPost`）。ログイン／AI鍵入口／本人セッション検証・アクション振り分け |
+| `gas/連携.js` | 管理API（旧: 一括管理API）との最小連携（`wk_bridge_ops`・`wk_bridge_rules`・`wk_bridge_rule_decide`・本人専用・未設定時は安全に未連携動作）、連携鍵の発行・ローテーション・失効ヘルパ（`wkSetupBridgeKey` / `wkRotateBridgeKey` / `wkRevokeBridgeKey`） |
+| `gas/API.js` | Webアプリ入口（`doGet` / `doPost`）。JSON・`params` 型検証、ログイン／AI鍵入口／本人セッション検証・アクション振り分け |
 
 ### ドキュメント・試験
 - `docs/管理API連携とセットアップ手順.md`: 新規GASセットアップ、管理API側への最小連携追記、テストデプロイ条件、1手順ロールバック手順

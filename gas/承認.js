@@ -427,7 +427,7 @@ function wkGate(params, ai) {
     wkUpdateRow_(st.ss, '依頼', rf.rowIndex, r);
 
     wkAppendEvent_(st.ss, r['単位id'], reqId, ai, (reissued ? '承認カード再発行: ' : '承認カード発行: ') + approvalId + ' (' + kind + ' / ' + target + ')');
-    wkNotifyDiscord_('【作業層・承認待ち】' + WK_GATE_KIND_LABEL[kind] + '：' + target + '（' + approvalId + '）');
+    wkNotifyDiscord_('【作業層・承認待ち】' + WK_GATE_KIND_LABEL[kind] + '：' + target + '（' + approvalId + '）', 'approval');
     var prog = wkWriteProgressFile_(st, r['単位id']);
 
     return {

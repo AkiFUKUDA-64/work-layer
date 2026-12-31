@@ -18,10 +18,22 @@ function wkSetGlobalStop_(active, reason, by) {
   return obj;
 }
 
-function wkNotifyDiscord_(line) {
+function wkResolveDiscordWebhook_(channel) {
+  var props = wkProps_();
+  var approvalUrl = String(props.getProperty(WK_PROP_DISCORD_WEBHOOK_APPROVAL) || '').trim();
+  var generalUrl = String(props.getProperty(WK_PROP_DISCORD_WEBHOOK_GENERAL) || '').trim();
+  var fallbackUrl = String(props.getProperty(WK_PROP_DISCORD_WEBHOOK) || '').trim();
+  if (channel === 'approval') {
+    return approvalUrl || generalUrl || fallbackUrl;
+  }
+  return generalUrl || fallbackUrl;
+}
+
+function wkNotifyDiscord_(line, channel) {
   try {
+    var ch = channel === 'approval' ? 'approval' : 'general';
     var props = wkProps_();
-    var url = props.getProperty(WK_PROP_DISCORD_WEBHOOK) || '';
+    var url = wkResolveDiscordWebhook_(ch);
     if (!url || !/^https:\/\//.test(url)) return false;
     var prefix = String(props.getProperty(WK_PROP_DISCORD_PREFIX) || '').trim();
     var raw = (prefix ? (prefix + ' ') : '') + String(line || '');

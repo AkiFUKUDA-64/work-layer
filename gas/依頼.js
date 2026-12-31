@@ -684,7 +684,7 @@ function wkVerify(params, ai) {
         r['状態'] = 'あなた待ち';
         r['担当'] = '本人';
         r['次の一手'] = nextStep || '本人の確認待ち';
-        wkNotifyDiscord_('【作業層・あなた待ち】' + u['名前'] + '（' + reqId + '）: ' + r['次の一手']);
+        wkNotifyDiscord_('【作業層・あなた待ち】' + u['名前'] + '（' + reqId + '）: ' + r['次の一手'], 'approval');
       } else {
         r['状態'] = '完了';
         r['担当'] = '';
