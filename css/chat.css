@@ -109,6 +109,7 @@ a.btn { text-decoration: none; color: inherit; } a.btn.primary { color: var(--on
 .composer:focus-within { border-color: var(--sub); }
 .composer textarea { display: block; width: 100%; max-height: 38vh; resize: none; border: 0; outline: 0; background: none; padding: 2px 0 8px; line-height: 1.6; }
 .bar { display: flex; align-items: center; gap: 6px; }
+.limits { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--sub); }
 .grow { flex: 1; }
 .bar select { appearance: none; border: 0; background: transparent; border-radius: 8px; padding: 6px 8px; font-size: 13px; color: var(--sub); max-width: 46%; text-overflow: ellipsis; cursor: pointer; }
 .bar select:hover { background: var(--hover); color: var(--text); }

@@ -1,13 +1,15 @@
 // Museアカウントの本人のMuse（フギン・ムニン）と直接話す。公式の Muse Gadget SDK（https://github.com/meta/muse-gadget-sdk の linux/）の
 // 常駐サービス `musegadget run` が開くローカルソケットへ、1行のJSONを送る。Museの認証情報はサービスだけが持ち、ここへは来ない。
 // ・返答の確定は、サービスの wait（どの発言への返答かをサービスが判定する）に任せる。購読は書きかけの表示だけに使う
+// ・Museアプリ側のチャットは、席と単位ごとに1つへ固定する（会話のたびに増やさない）。順番に1件ずつ使う
 // ・Museに作業層の道具を直接渡す方法が無いため、返答の中の ```work の枠を道具の呼び出しとして扱う
 import { connect } from 'node:net';
 import { statSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 
 const WAIT_S = 600, ROUNDS = 6;
 const BLOCK = /```work[ \t]*\r?\n([\s\S]*?)```/g;
+const chats = new Map(); // チャット → { tail: 前の利用が終わるのを待つ約束, last: 最後に使った依頼 }
 const MUST = { route: 'work_route', verify: 'work_verify' };
 
 /** 1行送り、届いた行を順に onLine へ渡す。onLine が値を返したら終わり */
@@ -63,12 +65,33 @@ function parse(answer) {
 const guide = (tools) => ['作業層の道具は、返答の最後に次の形の枠を書くと使えます（1つの枠に1回分のJSON）。結果は次の発言で返します。', '```work', '{"tool": "道具の名前", "args": { }}', '```',
   ...tools.map((t) => `- ${t.name}: ${t.description} args: ${JSON.stringify(t.inputSchema.properties)} 必須: ${(t.inputSchema.required || []).join(', ')}`)].join('\n');
 
+/** 席・単位・用途から決まる、いつも同じチャットのid */
+export function chatId(ai, unit, purpose) {
+  const h = createHash('sha256').update(['work-layer', ai, purpose === 'work' ? unit : purpose].join('\n')).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
 export async function run(ctx, conf) {
+  const id = chatId(ctx.run.ai, ctx.run.unit_id, ctx.run.purpose);
+  const chat = chats.get(id) || { tail: Promise.resolve(), last: '' };
+  chats.set(id, chat);
+  const before = chat.tail;
+  let free;
+  chat.tail = new Promise((r) => { free = r; });
+  try {
+    await Promise.race([before, new Promise((r) => { if (ctx.signal.aborted) r(); else ctx.signal.addEventListener('abort', r, { once: true }); })]);
+    if (!ctx.signal.aborted) await talkOver(ctx, conf, id, chat);
+  } finally { before.then(free); }
+}
+
+async function talkOver(ctx, conf, session, chat) {
   if (ctx.run.gate) throw new Error('本番反映は、Muse Code（type: muse）で動くフギンだけが実行できます。承認はまだ使っていません');
   const path = conf.socket, must = MUST[ctx.run.purpose];
-  const session = ctx.run.session || randomUUID();
+  // 直前も同じ依頼の会話なら続きだけ、別の会話が間に入ったなら全文を渡す
+  const follows = !!ctx.run.request_id && ctx.run.session === session && chat.last === ctx.run.request_id;
+  chat.last = ''; // 途中で終わったら、次は全文を渡す
   ctx.session(session);
-  let message = [ctx.run.system, guide(ctx.mcp.tools), ctx.run.session ? ctx.run.prompt : ctx.run.full].join('\n\n'), done = false;
+  let message = [ctx.run.system, guide(ctx.mcp.tools), follows ? ctx.run.prompt : ctx.run.full].join('\n\n'), done = false;
 
   for (let round = 1; round <= ROUNDS; round++) {
     const item = 'g' + round, mark = `（作業層 ${ctx.run.id.slice(-12)}-${round}）`;
@@ -87,6 +110,7 @@ export async function run(ctx, conf) {
     if (must) results.push({ name: must, text: `まだ記録されていません。${must} の枠を書いてください。`, isError: true });
     if (!results.some((r) => r.isError || r.name === 'work_recall')) {
       if (!text && !calls.length) throw new Error('Museが文章を返しませんでした');
+      chat.last = ctx.run.request_id || '';
       return;
     }
     message = '道具の結果です。続けてください。\n\n' + results.map((r) => `[${r.name || '不明'}] ${r.text}`).join('\n\n');

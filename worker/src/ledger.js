@@ -2,6 +2,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { Engine } from './engine.js';
 import { Grants } from './oauth.js';
+import { Waits } from './wait.js';
 
 const AUTH_WAIT_MS = 10000;
 const MAX_WS_MESSAGE = 4096;
@@ -27,6 +28,12 @@ export class WorkLedger extends DurableObject {
       tx: (fn) => ctx.storage.transactionSync(fn)
     });
     this.grants = new Grants(this.engine.db, () => this.engine.now(), (ai) => this.engine.seatKey(ai));
+    this.waits = new Waits(this.engine.db, () => this.engine.now(), (ai, skip) => {
+      if (!this.engine.chat.hasMail(ai, skip)) return [];
+      const r = this.engine.host((chat) => chat.inbox(ai, skip));
+      this.mailed = r;
+      return r.value.items;
+    });
     // 生存確認は Durable Object を起こさずに応答する
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
@@ -66,7 +73,7 @@ export class WorkLedger extends DurableObject {
     for (const { ai, via, ready } of this.engine.viaSeats()) {
       const i = list.findIndex((a) => a.ai === ai);
       if (i >= 0 && list[i].ready) continue; // 常駐サーバーから直接動かせるなら、そちらを使う
-      const a = { ai, via, ready, note: ready ? '' : '作業層にこの席の鍵が登録されていません', launch: via === 'board' ? '掲示板' : ai + 'アプリ' };
+      const a = { ai, via, ready, note: ready ? '' : '作業層にこの席の鍵が登録されていません', launch: via === 'board' ? '掲示板' : ai + 'アプリ', ...(via === 'app' ? { wait: this.waits.presence(ai) } : {}) };
       if (i >= 0) list[i] = a; else list.push(a);
     }
     return { type: 'agents', online: !!this.hostSocket(), agents: list };
@@ -79,6 +86,16 @@ export class WorkLedger extends DurableObject {
   appCommand(key, action, params) {
     const ai = this.appSeat(key);
     return ai ? this.command({ action, ai, wkey: this.engine.seatKey(ai), params }) : { ok: false, error: 'サインインし直してください' };
+  }
+  /** アプリの待機。op = start | get | cancel */
+  appWait(key, op, arg) {
+    const ai = this.appSeat(key);
+    if (!ai) return { finish: 'signin' };
+    this.mailed = null;
+    const r = this.waits[op](ai, arg) || {};
+    if (this.mailed) this.after(this.mailed);
+    if (op !== 'get' || r.seen) this.toOwners([{ ...this.agentsFrame(), touched_units: [] }]);
+    return r;
   }
   /** 本人がその席の作業鍵を入れたときだけ、引き換え用のコードを返す */
   appAllow(ai, key, q) {
@@ -101,6 +118,13 @@ export class WorkLedger extends DurableObject {
       const p = this.engine.chat.partial(m.run_id, m.item, m.text);
       if (p && p.pii) this.after(this.engine.host((chat) => chat.guard(p.run, [p.text])));
       else if (p) this.toOwners([{ type: 'partial', touched_units: [], message: p.message }]);
+      return;
+    }
+    if (m.type === 'limits') {
+      const at = ws.deserializeAttachment(), text = String(m.text || '').slice(0, 80);
+      const agents = at.agents.map((a) => (a.ai === m.ai ? { ...a, limits: text } : a));
+      ws.serializeAttachment({ ...at, agents });
+      this.toOwners([{ ...this.agentsFrame(), touched_units: [] }]);
       return;
     }
     if (m.type === 'event' && m.ev && Number.isInteger(m.n)) {
@@ -161,7 +185,7 @@ export class WorkLedger extends DurableObject {
       if (!this.engine.isHost(m.hkey)) { ws.close(4401, '認証エラー'); return; }
       const old = this.hostSocket();
       if (old) { const same = old.deserializeAttachment().instance === m.instance; old.serializeAttachment({ role: 'gone' }); try { old.close(same ? 1000 : 4409, '別の常駐サーバーがつながりました'); } catch { /* 切断済み */ } }
-      const agents = (Array.isArray(m.agents) ? m.agents : []).slice(0, 12).map((a) => seatGuard({ ai: String(a.ai).slice(0, 20), ready: a.ready === true, note: String(a.note || '').slice(0, 80), launch: String(a.launch || '').slice(0, 40) }));
+      const agents = (Array.isArray(m.agents) ? m.agents : []).slice(0, 12).map((a) => seatGuard({ ai: String(a.ai).slice(0, 20), ready: a.ready === true, note: String(a.note || '').slice(0, 80), launch: String(a.launch || '').slice(0, 40), limits: String(a.limits || '').slice(0, 80) }));
       ws.serializeAttachment({ role: 'host', instance: String(m.instance || '').slice(0, 40), agents });
       send(ws, { type: 'hello' });
       const live = (Array.isArray(m.live) ? m.live : []).map(String).slice(0, 50);

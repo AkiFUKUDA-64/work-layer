@@ -266,12 +266,20 @@ export class Chat {
   }
 
   /** 本人のアプリが受け取る依頼の一覧。version は「どこまで読んで答えたか」の印 */
-  inbox(ai) {
+  hasMail(ai, skip) {
+    if (this.rules.wkGetGlobalStop_().active) return false;
+    return [...this.threads.keys()].some((id) => this.waitingFor(id, ai) && skip[id] !== this.version(id));
+  }
+  waitingFor(id, ai) {
+    const r = this.request(id), u = r && this.unit(r['単位id']);
+    return u && u['状態'] !== '停止' && r['担当'] === ai && r['状態'] === '作業中' && !this.runOf(id) ? u : null;
+  }
+  inbox(ai, skip = {}) {
     if (this.rules.wkGetGlobalStop_().active) this.fail('GLOBAL_STOPPED', '全体停止中です');
     const items = [];
     for (const id of this.threads.keys()) {
-      const r = this.request(id), u = r && this.unit(r['単位id']);
-      if (!u || u['状態'] === '停止' || r['担当'] !== ai || r['状態'] !== '作業中' || this.runOf(id)) continue;
+      const u = this.waitingFor(id, ai);
+      if (!u || skip[id] === this.version(id)) continue;
       const list = this.messages(id).filter((m) => m.kind === 'text');
       this.e.store.markReceived(id, ai, this.rules.wkNowIso_());
       items.push({
@@ -332,7 +340,7 @@ export class Chat {
       id: newId('run'), request_id: r.id, ai, purpose, state: 'sent', seen_seq: all.length ? all.at(-1).seq : 0, last_n: 0, started_at: this.rules.wkNowIso_(), ended_at: ''
     };
     run.command = JSON.stringify({
-      id: run.id, ai, purpose, unit_id: r['単位id'],
+      id: run.id, request_id: r.id, ai, purpose, unit_id: r['単位id'],
       system: this.instructions(r, item, purpose),
       prompt: only ? last.text : [task, transcript(fresh)].filter(Boolean).join('\n\n'),
       full: [task, transcript(all)].filter(Boolean).join('\n\n'),

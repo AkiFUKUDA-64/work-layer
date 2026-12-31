@@ -30,7 +30,7 @@ export async function startMcp(call) {
     return null;
   };
   const use = async (s, name, args) => {
-    const r = s.tools.includes(name) ? await call(s.runId, name, args || {}) : { ok: false, error: '使えない道具です' };
+    const r = s.runId && s.tools.includes(name) ? await call(s.runId, name, args || {}) : { ok: false, error: '使えない道具です' };
     const text = !r.ok ? '受け付けられませんでした: ' + (r.error || r.code)
       : name === 'work_gate' ? '承認カードを出しました。ここで返答を終えて、本人の判断を待ってください。'
         : r.data && r.data.memories ? r.data.memories.map((x) => `[${x.id}] 更新 ${x.updated}\n${x.text}`).join('\n\n')
@@ -67,7 +67,7 @@ export async function startMcp(call) {
       const token = randomBytes(24).toString('hex');
       const s = { runId, tools: FOR[purpose] || [] };
       sessions.set(token, s);
-      return { url, authorization: 'Bearer ' + token, tools: s.tools.map((name) => ({ name, ...TOOLS[name] })), use: (name, args) => use(s, name, args), close: () => sessions.delete(token) };
+      return { url, authorization: 'Bearer ' + token, tools: s.tools.map((name) => ({ name, ...TOOLS[name] })), use: (name, args) => use(s, name, args), attach: (id) => { s.runId = id; }, close: () => sessions.delete(token) };
     },
     close: () => server.close()
   };

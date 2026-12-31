@@ -1,12 +1,24 @@
 // 本人のアプリ（Claude・Gemini）から作業層を使うための入口（リモートMCP / Streamable HTTP、状態なし）。
 // ここは形式の変換だけ。担当の確認・承認・個人情報検知・停止は、通常のAI向けAPIと同じ command() を通す。
 // Authorization: Bearer に、席の作業鍵か、サインイン（oauth.js）で渡した札を載せる。URLには載せない。使えるのは常駐サーバーから起動しない席だけ。
+// 通信の版は2通り。2026-07-28（毎回の _meta に版と能力が載る。待機＝MCP Tasks はこちらだけ）と、それ以前（initialize から始まる）。
+import { WAIT_POLL_MS } from './wait.js';
+
+const MODERN = '2026-07-28';
+const LEGACY = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const TASKS = 'io.modelcontextprotocol/tasks';
+const META = 'io.modelcontextprotocol/';
 const str = (description) => ({ type: 'string', description });
 const ID = str('work_inbox が返した request_id');
 const TOOLS = {
   work_inbox: {
     action: 'wk_inbox', title: '受け箱を見る',
     description: '作業層であなた宛てに届いている依頼を、会話の全文つきで受け取る。返答は work_reply で送る。',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  work_wait: {
+    only: 'Claude', title: '次の依頼を待つ',
+    description: '次の依頼が届くまで待つ。本人が「待って」「続けて」と頼んだときだけ使う。届いたら1件ずつ work_reply で返し、終わったらもう一度 work_wait を呼ぶ。',
     inputSchema: { type: 'object', properties: {} }
   },
   work_reply: {
@@ -47,10 +59,25 @@ const RULES = [
 ].join('\n');
 
 function show(name, d) {
-  if (name === 'work_inbox') return d.items.length ? RULES + '\n\n' + JSON.stringify(d.items, null, 1) : '依頼はありません。';
+  if (name === 'work_inbox' || name === 'work_wait') return d.items.length ? RULES + '\n\n' + JSON.stringify(d.items, null, 1) : '依頼はありません。';
   if (name === 'work_recall') return d.memories.map((x) => `[${x.id}] 更新 ${x.updated}\n${x.text}`).join('\n\n');
   if (name === 'work_remember') return d.accepted ? '候補を出しました。' : '受け付けませんでした: ' + d.reason;
   return name === 'work_gate' ? '承認カードを出しました。この依頼はここで終えてください。' : '返答を届けました。';
+}
+
+const FINISH = {
+  long: 'この会話は長くなったため、待機を終えてください。続きは、本人が作業層のボタンから新しい会話で始めます。',
+  unsupported: '依頼はまだありません。この会話では待機できないため、ここで終えてください。',
+  gone: '別の会話が待機を引き継ぎました。この会話の待機は終えてください。',
+  signin: 'サインインし直してください。'
+};
+const waited = (items) => ({ content: [{ type: 'text', text: show('work_wait', { items }) + '\n\nすべてに返答したら、もう一度 work_wait を呼んで次を待ってください。' }], isError: false });
+const told = (why) => ({ content: [{ type: 'text', text: FINISH[why] }], isError: false });
+/** 台帳の待機を、MCP Tasks の形にする */
+function taskView(t, first) {
+  const base = { resultType: first ? 'task' : 'complete', taskId: t.taskId, status: t.status, createdAt: t.createdAt, lastUpdatedAt: t.lastUpdatedAt, ttlMs: null };
+  if (t.status === 'completed') return { ...base, result: { resultType: 'complete', ...(t.gone ? told('gone') : waited(t.items)) } };
+  return { ...base, pollIntervalMs: WAIT_POLL_MS, statusMessage: t.status === 'cancelled' ? '待機を終えました' : '作業層の依頼を待っています' };
 }
 
 /** @param ledger 台帳（Durable Object）。text は読み込み済みの本文 */
@@ -64,23 +91,46 @@ export async function mcp(req, text, ledger, origin) {
   try { m = JSON.parse(text); } catch { m = null; }
   if (!m || typeof m !== 'object' || Array.isArray(m)) return out(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } });
   if (m.id === undefined) return out(202);
-  const ok = (result) => out(200, { jsonrpc: '2.0', id: m.id, result });
   const p = m.params && typeof m.params === 'object' ? m.params : {};
+  const meta = p._meta && typeof p._meta === 'object' ? p._meta : {}, version = meta[META + 'protocolVersion'], modern = version === MODERN;
+  const bad = (code, message, status = 200, data) => out(status, { jsonrpc: '2.0', id: m.id, error: { code, message, ...(data ? { data } : {}) } });
+  if (version !== undefined && !modern) return bad(-32022, 'Unsupported protocol version', 400, { supported: [MODERN, ...LEGACY], requested: String(version).slice(0, 40) });
+  if (modern) {
+    for (const [h, want] of [['MCP-Protocol-Version', MODERN], ['Mcp-Method', m.method], ['Mcp-Name', m.method === 'tools/call' ? p.name : null]]) {
+      if (want !== null && req.headers.get(h) !== want) return bad(-32020, `Header mismatch: ${h}`, 400);
+    }
+  }
+  const ok = (result) => out(200, { jsonrpc: '2.0', id: m.id, result: modern && !result.resultType ? { resultType: 'complete', ...result } : result });
+  const about = { capabilities: { tools: {}, ...(ai === 'Claude' && modern ? { extensions: { [TASKS]: {} } } : {}) }, instructions: RULES };
+  const info = { name: 'work-layer', title: '作業層', version: '2' };
+  const cache = modern ? { ttlMs: 300000, cacheScope: 'private' } : {};
+  if (modern && m.method === 'server/discover') return ok({ supportedVersions: [MODERN], ...about, _meta: { [META + 'serverInfo']: info }, ...cache });
   if (m.method === 'initialize') {
-    return ok({ protocolVersion: typeof p.protocolVersion === 'string' ? p.protocolVersion : '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'work-layer', title: '作業層', version: '1' }, instructions: RULES });
+    return ok({ protocolVersion: LEGACY.includes(p.protocolVersion) ? p.protocolVersion : LEGACY[0], serverInfo: info, ...about });
   }
   if (m.method === 'ping') return ok({});
   if (m.method === 'tools/list') {
-    return ok({ tools: Object.entries(TOOLS).map(([name, { action: _a, title, ...t }]) => ({ name, title, ...t, annotations: { title, readOnlyHint: false, destructiveHint: false, openWorldHint: false } })) });
+    return ok({ tools: Object.entries(TOOLS).filter(([, t]) => !t.only || t.only === ai).map(([name, { action: _a, only: _o, title, ...t }]) => ({ name, title, ...t, annotations: { title, readOnlyHint: false, destructiveHint: false, openWorldHint: false } })), ...cache });
+  }
+  if (modern && /^tasks\/(?:get|cancel)$/.test(m.method) && ai === 'Claude') {
+    const id = String(p.taskId || '');
+    if (m.method === 'tasks/cancel') { await ledger.appWait(key, 'cancel', id); return ok({}); }
+    const r = await ledger.appWait(key, 'get', id);
+    return r.task ? ok(taskView(r.task, false)) : bad(-32602, 'unknown task');
   }
   if (m.method === 'tools/call') {
-    const t = Object.hasOwn(TOOLS, String(p.name)) ? TOOLS[p.name] : null;
-    if (!t) return out(200, { jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'unknown tool' } });
+    const t = Object.hasOwn(TOOLS, String(p.name)) && (!TOOLS[p.name].only || TOOLS[p.name].only === ai) ? TOOLS[p.name] : null;
+    if (!t) return bad(-32602, 'unknown tool');
+    if (p.name === 'work_wait') {
+      const caps = meta[META + 'clientCapabilities'];
+      const r = await ledger.appWait(key, 'start', !!(modern && caps && caps.extensions && caps.extensions[TASKS]));
+      return ok(r.task ? taskView(r.task, true) : r.items ? waited(r.items) : told(r.finish));
+    }
     const given = p.arguments && typeof p.arguments === 'object' ? p.arguments : {};
     const params = Object.fromEntries(Object.keys(t.inputSchema.properties).filter((k) => given[k] !== undefined).map((k) => [k, given[k]]));
     const r = t.action === 'wk_gate' && !['delete', 'send', 'purchase'].includes(params.kind) ? { ok: false, error: 'この席から出せるのは、削除・外部送信・購入の承認カードだけです' }
       : await ledger.appCommand(key, t.action, params);
     return ok({ content: [{ type: 'text', text: r && r.ok ? show(p.name, r.data) : '受け付けられませんでした: ' + ((r && (r.error || r.code)) || '不明') }], isError: !(r && r.ok) });
   }
-  return out(200, { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'unknown method' } });
+  return bad(-32601, 'Method not found', modern ? 404 : 200);
 }

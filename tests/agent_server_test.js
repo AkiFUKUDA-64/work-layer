@@ -41,10 +41,17 @@ async function groupA() {
     await o.do('wk_chat_send', { request_id: id, ai: 'フギン', text: '二つ目の質問' });
     await o.until(() => o.of(id, 'text').length === 4, '続きの返答'); await idle(o, id, '続き');
     assert.ok(h.ai.seen.at(-1).messages > 1 && !/一つ目の文/.test(h.ai.seen.at(-1).words), 'CLIの続きから再開し、過去の会話を送り直さない');
-    ok('A3. 続きの発言は同じセッションの続きになる');
+    const claudes = () => { try { return require('child_process').execFileSync('pgrep', ['-f', 'stream-json']).toString().trim().split('\n').filter((p) => { try { return fs.readFileSync(`/proc/${p}/environ`, 'utf8').includes(h.dir); } catch { return false; } }); } catch { return []; } };
+    const kept = claudes(); assert.strictEqual(kept.length, 1, 'プロセスは会話ごとに1つ残る');
+    const t1 = performance.now(), had = o.partials.length;
+    await o.do('wk_chat_send', { request_id: id, ai: 'フギン', text: '長文テスト' });
+    const quick = await o.until(() => o.partials[had], '残したプロセスの返答'); await idle(o, id, '三つ目');
+    assert.deepStrictEqual(claudes(), kept, '同じプロセスを使う');
+    console.log(`      続きの発言: 送信→最初の文字 ${Math.round(quick._t - t1)}ms（残したプロセス）`);
+    ok('A3. 続きの発言は同じプロセス・同じセッションの続きになる');
     await o.do('wk_done', { request_id: id });
     await o.do('wk_chat_send', { request_id: id, ai: 'フギン', text: '完了後の質問' });
-    await o.until(() => o.of(id, 'text').length === 6, '再開'); await idle(o, id, '再開後');
+    await o.until(() => o.of(id, 'text').length === 8, '再開'); await idle(o, id, '再開後');
     ok('A4. 完了した会話も、送れば再び開く');
 
     // 普通の操作の許可
@@ -113,6 +120,7 @@ async function groupB() {
     assert.strictEqual(ask.who, 'Antigravity');
     await o.do('wk_chat_answer', { message_id: ask.id, decision: 'allow' });
     await idle(o, m, 'ACPの返答');
+    await o.until(() => o.agents.agents.find((a) => a.ai === 'Antigravity').limits === 'Pro 残り78%', 'agyの残量');
     assert.ok(fs.existsSync(path.join(h.dir, 'u_hakosuu', 'acp.txt')));
     assert.ok(o.of(m, 'note').some((x) => /ムニンが Antigravity に振り分けました/.test(x.text)) && o.of(m, 'text').at(-1).text === 'コードを作りました。');
     assert.ok(board.posts.some((x) => x.id === m && /コードを作ってください/.test(x.body)) && !/起動 ムニン/.test(h.log()));
@@ -300,6 +308,29 @@ async function groupC() {
     ok('C6. APIキー・クラウド契約を渡す設定は、料金がかかりうるため起動しない');
   } finally { gemini.close(); await end(); }
 
+  // 残したプロセス・Grok Build・料金のかかりうるCLI側の設定
+  const g = await setup({ agents: { Grok: { type: 'acp', command: path.join(__dirname, 'fakes/grok'), args: ['agent', 'stdio'] } }, conf: { keep_minutes: 0.02 } });
+  try {
+    const { o: p, h: k } = g, last = (id) => p.of(id, 'text').at(-1).text;
+    const go = async (params, label) => { const { request_id: id } = await p.do('wk_chat_send', params); await p.until(() => p.of(id, 'text').at(-1)?.who !== '本人' || p.of(id, 'note').length > (params.notes || 0), label); await idle(p, id, label); return id; };
+    const id = await go({ unit_id: 'u_hakosuu', ai: 'Antigravity', text: '回数テスト' }, '1回目'), one = last(id);
+    await go({ request_id: id, ai: 'Antigravity', text: '回数テスト' }, '2回目'); assert.strictEqual(last(id), one.replace('1 回目', '2 回目'));
+    const pid = Number(one.match(/pid (\d+)/)[1]); await sleep(2000);
+    assert.throws(() => process.kill(pid, 0), '時間が過ぎたら終わる');
+    await go({ request_id: id, ai: 'Antigravity', text: '回数テスト' }, '終わった後'); assert.ok(/ 1 回目/.test(last(id)) && !last(id).includes(String(pid)));
+    ok('C9. 続きは同じプロセスが答え、使わない時間が過ぎると終わる。その後も会話は続けられる');
+
+    const gr = await go({ unit_id: 'u_aitips', ai: 'Grok', text: '相談です' }, 'Grok');
+    assert.strictEqual(last(gr), 'Grokの返答です。'); await p.until(() => /^週の枠 残り58%・/.test(p.agents.agents.find((a) => a.ai === 'Grok').limits || ''), 'Grokの残量');
+    const stopped = async (ai, why) => { const x = await go({ unit_id: ai === 'Grok' ? 'u_aitips' : 'u_hakosuu', ai, text: '回数テスト' }, why); assert.ok(p.of(x, 'text').length === 1 && p.of(x, 'note').some((m) => m.text.includes(why)), JSON.stringify(p.of(x))); };
+    const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(k.dir, f)), { recursive: true }); fs.writeFileSync(path.join(k.dir, f), t); };
+    put('grok-payg', ''); await stopped('Grok', '従量課金'); put('grok-signed-out', ''); await stopped('Grok', 'サインインしていません');
+    put('.grok/config.toml', '[ui]\npermission_mode = "always-approve"\n'); await stopped('Grok', '許可を尋ねない設定'); put('.grok/config.toml', 'api_key = "x"\n'); await stopped('Grok', 'APIキー');
+    put('agy-signed-out', ''); await stopped('Antigravity', 'サインインしていません');
+    put('.gemini/antigravity-cli/settings.json', '{"useG1Credits": true}'); await stopped('Antigravity', 'AIクレジット');
+    ok('C10. Grok BuildもACPで動き、枠の残りが出る。従量課金・AIクレジット・APIキー・自動承認が有効なら、依頼を送らずに止める');
+  } finally { await g.end(); }
+
   // 設定では分からない場合（PCのログインがAPIキー）も、依頼を送る前に止める
   const t = await setup({ login: false });
   try {
@@ -334,7 +365,7 @@ async function groupE() {
     const { StreamableHTTPClientTransport } = await import('../agent-server/node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js');
     const app = new Client({ name: 'test', version: '1' });
     await app.connect(new StreamableHTTPClientTransport(new URL(w.url + '/mcp'), { requestInit: { headers: { Authorization: 'Bearer ' + KEYS.Claude } } }));
-    assert.deepStrictEqual((await app.listTools()).tools.map((t) => t.name), ['work_inbox', 'work_reply', 'work_recall', 'work_remember', 'work_gate']);
+    assert.deepStrictEqual((await app.listTools()).tools.map((t) => t.name), ['work_inbox', 'work_wait', 'work_reply', 'work_recall', 'work_remember', 'work_gate']);
     ok('E1. Claude席の鍵でだけコネクタにつながる（公式MCPクライアントで確認）。鍵なし・別の鍵・URLに書いた鍵は断る');
 
     const calls = h.ai.seen.length;
@@ -351,6 +382,8 @@ async function groupE() {
     assert.deepStrictEqual([o.of(id, 'text').at(-1).who, o.of(id, 'text').at(-1).text, (await items()).length, h.ai.seen.length], ['Claude', 'Claudeアプリからの返答です。', 0, calls]);
     assert.ok((await use('work_reply', { request_id: id, version: it2.version, text: '二重' })).isError);
     ok('E2. Claudeアプリが受け取って返答でき、会話に載る。読み落としと二重の返答は断る。Claude Codeは動かない');
+
+    await waiting(w, o, app);
 
     await o.do('wk_chat_send', { request_id: id, ai: 'Claude', text: '案内を送って' });
     const gate = { request_id: id, kind: 'send', target: '架空の宛先', what_changes: '案内を送る', audit_result: '確認済み', rollback: '取り消せない', content: '架空の案内' };
@@ -434,6 +467,15 @@ async function groupE() {
     assert.ok(gadget.seen.at(-1).session_id === gadget.seen.at(-2).session_id && !/相談です/.test(gadget.seen.at(-1).message));
     assert.ok(!t.board.posts.some((x) => x.id === id));
     ok('E7. ムニンへ掲示板を通さず直接届き、書きながら返る。続きは同じ会話になる');
+    const { chatId } = await import('../agent-server/providers/muse_gadget.mjs'), fixed = gadget.seen.at(-1).session_id;
+    assert.ok(fixed === chatId('ムニン', 'u_hakosuu', 'work') && /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/.test(fixed) && fixed !== chatId('フギン', 'u_hakosuu', 'work'));
+    const at = gadget.seen.length; // 同じ単位の別の会話を2つ同時に送る → 同じチャットで1件ずつ
+    const two = await Promise.all(['並び1', '並び2'].map((text) => p.do('wk_chat_send', { unit_id: 'u_hakosuu', ai: 'ムニン', text }))); await sleep(300);
+    assert.strictEqual(gadget.seen.length, at + 1); for (const x of two) await idle(p, x.request_id, '並び');
+    assert.ok(gadget.seen.slice(at).every((x) => x.session_id === fixed) && gadget.seen.length === at + 2);
+    await p.do('wk_chat_send', { request_id: id, ai: 'ムニン', text: '間に別の会話' }); await p.until(() => p.of(id, 'text').length === 6, '間'); await idle(p, id, '間');
+    assert.ok(/相談です/.test(gadget.seen.at(-1).message), '別の会話が間に入ったら全文を渡す');
+    ok('E7b. Museのチャットは単位ごとに固定。同じ単位の会話は1件ずつ送り、別の会話が間に入ったら文脈を渡し直す');
 
     const { request_id: c } = await p.do('wk_chat_send', { unit_id: 'u_hakosuu', text: 'コードを作ってください' });
     await p.until(() => p.of(c, 'text').at(-1)?.who === 'Antigravity', '直接の振り分け'); await idle(p, c, '振り分け後');
@@ -460,6 +502,52 @@ async function groupE() {
     assert.ok(/起動できません  Grok .*フギンとムニンだけ/.test(await say({ Grok: gad(sock) })) && /起動できません  ムニン .*ソケットがありません/.test(await say({ 'ムニン': gad(path.join(dir, 'none')) })));
     ok('E10. 本人のアカウントで動くガジェット・アカウントの取り違え・2席での共用は起動しない');
   } finally { await t.end(); gadget.close(); mineOwn.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+}
+/** Claudeアプリの待機（MCP Tasks, 2026-07-28） */
+async function waiting(w, o, old) {
+  const M = 'io.modelcontextprotocol/', T = M + 'tasks';
+  let n = 0;
+  const rpc = async (method, params = {}, { key = KEYS.Claude, tasks = true, version = '2026-07-28', headers = {} } = {}) => {
+    const r = await fetch(w.url + '/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': version, 'Mcp-Method': method, ...(method === 'tools/call' ? { 'Mcp-Name': params.name } : {}), ...headers },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++n, method, params: { ...params, _meta: { [M + 'protocolVersion']: version, [M + 'clientInfo']: { name: 't', version: '1' }, [M + 'clientCapabilities']: tasks ? { extensions: { [T]: {} } } : {} } } }) });
+    return { status: r.status, ...(await r.json()) };
+  };
+  const tool = (name, args, opt) => rpc('tools/call', { name, arguments: args || {} }, opt).then((r) => r.result), get = (taskId, opt) => rpc('tasks/get', { taskId }, opt);
+  const seat = () => o.agents.agents.find((a) => a.ai === 'Claude').wait, items = (t) => JSON.parse(t.slice(t.indexOf('\n['), t.lastIndexOf(']') + 1));
+
+  const d = (await rpc('server/discover')).result;
+  assert.ok(d.resultType === 'complete' && d.supportedVersions.includes('2026-07-28') && d.capabilities.extensions[T] && d.ttlMs >= 0 && d.cacheScope === 'private');
+  const bad = await rpc('server/discover', {}, { version: '1900-01-01' }); assert.deepStrictEqual([bad.status, bad.error.code], [400, -32022]);
+  assert.strictEqual((await rpc('tools/list', {}, { headers: { 'Mcp-Method': 'x' } })).error.code, -32020);
+  assert.ok(!(await rpc('tools/list', {}, { key: KEYS.Gemini })).result.tools.some((t) => t.name === 'work_wait'));
+  assert.ok(/待機できない/.test((await tool('work_wait', {}, { tasks: false })).content[0].text) && !seat());
+  assert.ok(/待機できない/.test((await old.callTool({ name: 'work_wait', arguments: {} })).content[0].text));
+
+  const t = await tool('work_wait');
+  assert.ok(t.resultType === 'task' && t.status === 'working' && t.ttlMs === null && t.pollIntervalMs >= 1000 && !('content' in t));
+  await o.until(() => seat() && seat().state === 'waiting', '待機の表示');
+  assert.strictEqual((await get(t.taskId)).result.status, 'working');
+  const { request_id: id } = await o.do('wk_chat_send', { unit_id: 'u_report', ai: 'Claude', text: '待機中に届く相談' });
+  const g = (await get(t.taskId)).result; assert.deepStrictEqual([g.resultType, g.status, g.result.isError], ['complete', 'completed', false]);
+  const [it] = items(g.result.content[0].text); assert.ok(it.request_id === id && /待機中に届く相談/.test(it.conversation));
+  await o.until(() => seat().state === 'taken', '考え中の表示');
+  assert.strictEqual((await get(t.taskId)).result.result.content[0].text, g.result.content[0].text, '結果は取り直せる');
+  assert.ok(!(await tool('work_reply', { request_id: id, version: it.version, text: '待機からの返答です。' })).isError); await idle(o, id, '待機の返答');
+  ok('E2b. Claudeアプリが待機していれば、送るだけで依頼が渡り、返答が会話に載る（MCP Tasks）');
+
+  const a = await tool('work_wait'), b = await tool('work_wait');
+  assert.ok(/別の会話が待機を引き継ぎました/.test((await get(a.taskId)).result.result.content[0].text) && (await get(b.taskId)).result.status === 'working');
+  assert.strictEqual((await get('wait-x')).error.code, -32602); assert.strictEqual((await get(b.taskId, { key: KEYS.Gemini })).error.code, -32601);
+  const { request_id: skip } = await o.do('wk_chat_send', { unit_id: 'u_report', ai: 'Claude', text: '答えない相談' });
+  assert.strictEqual((await get(b.taskId)).result.status, 'completed');
+  const c = await tool('work_wait'); assert.strictEqual(c.resultType, 'task', '答えなかった依頼を何度も渡さない');
+  await o.do('wk_chat_send', { request_id: skip, ai: 'Claude', text: '追記' }); assert.strictEqual((await get(c.taskId)).result.status, 'completed');
+  const e = await tool('work_wait'); await rpc('tasks/cancel', { taskId: e.taskId });
+  assert.strictEqual((await get(e.taskId)).result.status, 'cancelled'); await o.until(() => !seat(), '待機の終了');
+  const [left] = items((await tool('work_inbox')).content[0].text); await tool('work_reply', { request_id: skip, version: left.version, text: '返答' }); await idle(o, skip, '片付け');
+  let end; for (let i = 0; i < 40 && !end; i++) { const { request_id: r } = await o.do('wk_chat_send', { unit_id: 'u_report', ai: 'Claude', text: '続き' + i }); const x = await tool('work_wait'); if (x.content && /待機を終えてください/.test(x.content[0].text)) end = i; const y = items((await tool('work_inbox')).content[0].text)[0]; await tool('work_reply', { request_id: r, version: y.version, text: 'はい' }); }
+  assert.strictEqual(end, 30);
+  ok('E2c. 待機は席に1つ。新しい会話が引き継ぎ、30回で区切る。同じ依頼を何度も渡さず、使用量を無駄にしない');
 }
 async function w0(h, gadget) { for (let i = 0; i < 40 && gadget.open.size; i++) await sleep(50); assert.strictEqual(gadget.open.size, 0, '残った接続' + h.log()); }
 

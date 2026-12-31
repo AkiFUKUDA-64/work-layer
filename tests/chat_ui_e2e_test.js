@@ -2,7 +2,7 @@
 'use strict';
 const fs = require('fs'), path = require('path'), assert = require('assert');
 const { launch } = require('./browser');
-const { servePage, startWorker } = require('./worker_runtime');
+const { servePage, startWorker, KEYS } = require('./worker_runtime');
 const { startAgents } = require('./agent_server');
 const startBoard = require('./fakes/board');
 const ok = (s) => { ok.n = (ok.n || 0) + 1; console.log('  ok  ' + s); };
@@ -101,6 +101,14 @@ const SHOT = process.env.SHOT_DIR;
     const inbox = (await w.ai('Claude', 'wk_inbox', {})).data.items.find((x) => x.request_id === rid);
     assert.ok((await w.ai('Claude', 'wk_reply', { request_id: rid, version: inbox.version, text: 'アプリからの返答' })).ok);
     await b.until(`/アプリからの返答/.test(document.getElementById('timeline').innerText) && !document.querySelector('[data-app]')`); await idle();
+    // 待機中なら、開かずに届く（MCP Tasks）
+    const M = 'io.modelcontextprotocol/', mcp = (method, params) => fetch(w.url + '/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + KEYS.Claude, 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': method, ...(params.name ? { 'Mcp-Name': params.name } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...params, _meta: { [M + 'protocolVersion']: '2026-07-28', [M + 'clientCapabilities']: { extensions: { [M + 'tasks']: {} } } } } }) }).then((r) => r.json());
+    const task = (await mcp('tools/call', { name: 'work_wait', arguments: {} })).result.taskId;
+    await b.until(`/Claude席 — Claudeアプリ（待機中）/.test(document.getElementById('aiSel').innerText)`);
+    await say('待機中の相談', 'Claude'); await b.until(`/Claude席が受け取り中/.test(document.getElementById('timeline').innerText)`); assert.ok(!await b.js(`!!document.querySelector('[data-app]')`));
+    await mcp('tasks/get', { taskId: task }); await b.until(`/Claude席が考え中/.test(document.getElementById('timeline').innerText)`); await shot('8a_Claude待機');
+    const box = await w.ai('Claude', 'wk_inbox', {}); assert.ok((await w.ai('Claude', 'wk_reply', { request_id: rid, version: box.data.items.find((i) => i.request_id === rid).version, text: '待機からの返答' })).ok);
+    await b.until(`/待機からの返答/.test(document.getElementById('timeline').innerText)`); await idle();
     await say('Geminiとして相談', 'Gemini'); await b.until(`!!document.querySelector('[data-app=copy]')`);
     assert.strictEqual(await b.js(`document.querySelector('[data-app=copy]').href`), 'https://gemini.google.com/app');
     await b.js(`window.__copied = ''; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => { window.__copied = t; return Promise.resolve(); } } }); document.querySelector('[data-app=copy]').addEventListener('click', (e) => e.preventDefault()); document.querySelector('[data-app=copy]').click()`);

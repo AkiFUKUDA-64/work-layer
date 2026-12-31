@@ -22,7 +22,7 @@ module.exports = (file, { name = '偽ムニン', gid = process.getgid() + 4321 }
       seen.push(m); known.add(m.session_id);
       const words = m.message, last = words.split('【本人】').at(-1), id = 'm' + seen.length;
       let text = name + 'が直接答えます。'.repeat(8);
-      if (/- work_route:/.test(words) || routing.has(m.session_id)) {
+      if (/- work_route:/.test(words) || (routing.has(m.session_id) && /道具の結果/.test(words))) {
         routing.add(m.session_id);
         const again = /道具の結果/.test(words); // コードの宣言を1回目は忘れる。断られたら付ける
         text = 'では振り分けます。\n```work\n' + JSON.stringify({ tool: 'work_route', args: { assignee: /コードを作って/.test(last) || again ? 'Antigravity' : 'Gemini', ...(again ? { code: true } : {}) } }) + '\n```';

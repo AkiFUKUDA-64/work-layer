@@ -6,12 +6,12 @@ const fakeAnthropic = require('./fakes/anthropic');
 const { HOST_KEY } = require('./worker_runtime');
 const ROOT = path.join(__dirname, '..');
 
-async function startAgents(apiUrl, { key = HOST_KEY, env = {}, api, agents = {}, login = true } = {}) {
+async function startAgents(apiUrl, { key = HOST_KEY, env = {}, api, agents = {}, login = true, conf = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wk-agents-'));
   const ai = api || await fakeAnthropic();
   const claude = { type: 'claude', pass_env: ['ANTHROPIC_BASE_URL', 'DISABLE_TELEMETRY', 'CLAUDE_CONFIG_DIR'] };
   fs.writeFileSync(path.join(dir, 'agents.json'), JSON.stringify({
-    api: apiUrl, folder: dir,
+    api: apiUrl, folder: dir, ...conf,
     agents: {
       'フギン': claude, 'Claude': claude, 'Claude Code': claude, 'Antigravity': { type: 'acp', command: path.join(__dirname, 'fakes/agy'), args: ['acp'] }, 'Gemini': { type: 'app' },
       'ムニン': { type: 'board' }, 'Grok': { type: 'acp', command: 'no-such-command' }, ...agents

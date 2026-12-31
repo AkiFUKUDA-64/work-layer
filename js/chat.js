@@ -91,6 +91,16 @@
   function ready(ai) { var a = agentOf(ai); return !!(a && a.ready && (agents.online || a.via)); }
   function viaOf(ai) { var a = agentOf(ai); return a && a.ready && a.via || ''; }
 
+  /** アプリの待機。渡し済み（given）の依頼に返事が無いまま次を待っているなら、手で開いてもらう */
+  function waitOf(ai) { var a = agentOf(ai); return a && a.wait && a.wait.until > Date.now() ? a.wait : null; }
+  function waitText(r) {
+    var w = waitOf(r.assignee), v = lastText(r.id).at(-1);
+    if (!w || !v) return '';
+    var given = w.given[r.id] === String(v.seq);
+    if (w.state === 'taken') return given ? 'が考え中' : 'は前の依頼に回答中';
+    return given ? '' : 'が受け取り中（最長30秒ほど）';
+  }
+
   function stateOf(r) {
     if (r.chat && r.chat.state === 'ask') return ['need', '許可待ち'];
     if (r.pending_gate && !r.pending_gate.expired && !r.pending_gate.tampered) return ['need', '承認待ち'];
@@ -208,7 +218,7 @@
     mineWaiting.forEach(function (s) { kids.push(el('div', { cls: 'mine wait', text: s.text })); });
     if (r && r.chat && r.chat.state !== 'ask' && !writing.length) {
       if (running(r)) kids.push(el('div', { cls: 'think', id: 'think', text: seat(r.chat.ai).label + (r.status === '振り分け待ち' ? 'が担当を考え中' : 'が考え中') }));
-      else if (r.status === '作業中' || r.status === '確認中' || r.status === '振り分け待ち') kids.push(viaOf(r.assignee) === 'app' ? part('app' + r.id, r.assignee + lastText(r.id).length, function () { return appCard(r); }) : el('div', { cls: 'note', text: waitReason(r) }));
+      else if (r.status === '作業中' || r.status === '確認中' || r.status === '振り分け待ち') kids.push(viaOf(r.assignee) === 'app' && waitText(r) ? el('div', { cls: 'think', id: 'think', text: seat(r.assignee).label + waitText(r) }) : viaOf(r.assignee) === 'app' ? part('app' + r.id, r.assignee + lastText(r.id).length, function () { return appCard(r); }) : el('div', { cls: 'note', text: waitReason(r) }));
     } else if (!cur && mineWaiting.length) kids.push(el('div', { cls: 'think', text: '送信中' }));
     if (r && !r.chat && r.status !== '完了') kids.push(el('div', { cls: 'note', text: '以前の画面で作った依頼です。メッセージを送ると、ここから会話で続けられます。' }));
     place(box, kids);
@@ -231,12 +241,13 @@
   }
   function appCard(r) {
     var ver = lastText(r.id).at(-1), key = 'paste' + r.id, name = r.assignee, text = fullAsk(r);
+    var q = askFor(r) + (name === 'Claude' ? '返したら work_wait を呼んで次の依頼を待ち、届くたびに同じように答えて、また work_wait を呼んでください。私が止めるまで続けてください。' : '');
     var says = el('p', { cls: 'says', role: 'status' });
     var box = el('textarea', { rows: 4, 'data-paste': 'text', 'aria-label': name + 'の返答', placeholder: name + 'の返答をここに貼り付け' });
     return el('section', { cls: 'card', 'aria-label': name + 'アプリで答える' }, [
       el('h4', { text: seat(name).label + 'は、' + name + 'アプリが答えます' }),
-      el('p', { text: name === 'Gemini' ? '開いて貼り付け、送信すると、返答がこの会話に届きます。' : '開いて送信すると、返答がこの会話に届きます。' }),
-      el('div', { cls: 'acts' }, APP[name](encodeURIComponent(askFor(r))).map(function (b, i) {
+      el('p', { text: name === 'Gemini' ? '開いて貼り付け、送信すると、返答がこの会話に届きます。' : '開いて送信すると、返答がこの会話に届きます。その会話を待機させておけば、次からは開かなくても自動で受け取ります。' }),
+      el('div', { cls: 'acts' }, APP[name](encodeURIComponent(q)).map(function (b, i) {
         return el('a', { cls: 'btn' + (i ? '' : ' primary'), 'data-app': b[0], href: b[2], target: b[0] === 'app' ? null : '_blank', rel: 'noopener noreferrer', text: b[1], onclick: b[0] === 'copy' ? function () { copy(text, says); } : function () {} });
       })), says,
       el('details', {}, [
@@ -284,7 +295,7 @@
     if (want === undefined || (want && names.indexOf(want) < 0)) want = names.length > 1 ? '' : names[0];
     var opts = names.map(function (n) {
       var s = seat(n), a = agentOf(n);
-      return { group: s.code_only ? 'コード制作' : '調査・文案・相談', value: n, label: s.label + (ready(n) ? (a.launch ? ' — ' + a.launch : '') : agents.online || (a && a.note) ? '（使えません）' : '（未接続）') };
+      return { group: s.code_only ? 'コード制作' : '調査・文案・相談', value: n, label: s.label + (ready(n) ? (a.launch ? ' — ' + a.launch + (waitOf(n) ? '（待機中）' : '') : '') : agents.online || (a && a.note) ? '（使えません）' : '（未接続）') };
     }).sort(function (a, b) { return (a.group === 'コード制作' ? 0 : 1) - (b.group === 'コード制作' ? 0 : 1); });
     if (names.length > 1) opts.unshift({ value: '', label: 'おまかせ' + (ready('ムニン') ? '' : '（使えません）') });
     fill($('aiSel'), want, opts);
@@ -294,6 +305,7 @@
     $('unitSel').hidden = !!cur;
     fill($('unitSel'), $('unitSel').value || pick.unit || 'u_work_layer', [...units.values()].map(function (u) { return { group: u.field, value: u.id, label: u.name + (u.status === '停止' ? '（停止中）' : '') }; }));
     drawAi();
+    var used = agentOf($('aiSel').value); $('limits').textContent = used && used.limits || '';
     var stop = running(r) && !$('input').value.trim(), b = $('sendBtn');
     if (b.dataset.mode !== (stop ? 'stop' : 'send')) {
       b.dataset.mode = stop ? 'stop' : 'send';
@@ -412,7 +424,7 @@
       var t = thread(m.message.request_id);
       if (!t.msgs.has(m.message.id)) t.partial.set(m.message.id, m.message);
       if (m.message.request_id !== cur) return;
-    } else if (m.type === 'agents') agents = m;
+    } else if (m.type === 'agents') { agents = m; m.agents.forEach(function (a) { if (a.wait) a.wait.until = Date.now() + a.wait.left_ms; }); }
     if (m.type === 'patch') window.MemoryView.changed();
     draw();
   }
@@ -462,7 +474,7 @@
   document.addEventListener('click', function (e) { if (!$('menu').contains(e.target)) $('menu').open = false; });
   document.addEventListener('visibilitychange', draw);
   window.addEventListener('resize', resize);
-  setInterval(function () { if (!document.hidden && home) drawList(); }, 60000);
+  setInterval(function () { if (!document.hidden && home) draw(); }, 30000);
 
   window.Auth.init();
   App.start();

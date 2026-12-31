@@ -12,10 +12,10 @@ module.exports = () => new Promise((ready) => {
       const blocks = Array.isArray(last.content) ? last.content : [{ type: 'text', text: last.content }];
       const result = blocks.find((x) => x.type === 'tool_result');
       const words = blocks.filter((x) => x.type === 'text').map((x) => x.text).join('\n');
-      const ask = words.slice(words.lastIndexOf('【本人】'));
+      const ask = words.includes('【本人】') ? words.slice(words.lastIndexOf('【本人】')) : result ? '' : words;
       seen.push({ words, messages: b.messages.length, system: JSON.stringify(b.system || '') });
       let out = [{ text: '承知しました。架空の返答です。' }];
-      if (result) out = [{ text: '結果: ' + JSON.stringify(result.content).slice(0, 300) + (result.is_error ? '（失敗）' : '（成功）') + '。' }];
+      if (result && ask.length < 5) out = [{ text: '結果: ' + JSON.stringify(result.content).slice(0, 300) + (result.is_error ? '（失敗）' : '（成功）') + '。' }];
       else if (/本番反映が承認されました/.test(words)) out = [{ tool: 'Bash', input: { command: words.split('\n\n')[1] } }];
       else if (/反映テスト/.test(ask)) out = [{ text: '反映します。' }, { tool: 'Bash', input: { command: './wrangler deploy' } }];
       else if (/鍵の読取テスト/.test(ask)) out = [{ tool: 'Read', input: { file_path: words.match(/PATH=(\S+)/)[1] } }];

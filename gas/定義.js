@@ -89,7 +89,7 @@ var WK_AI_SEATS = {
   'Claude Code': { label: 'Claude Code', code_only: true, pair: 'Claude', role: 'コード制作専用' },
   'Gemini': { label: 'Gemini席', via: 'app', as_is: true, role: 'Geminiとしての調査・文案・相談' },
   'Antigravity': { label: 'Antigravity', code_only: true, pair: 'Gemini', role: 'コード制作専用' },
-  'Grok': { label: 'Grok', role: '調べものと相談' }
+  'Grok': { label: 'Grok Build（無料枠）', role: '調べものと相談' }
 };
 function wkSeat_(ai) { return WK_AI_SEATS[ai] || { label: String(ai || ''), role: '' }; }
 
