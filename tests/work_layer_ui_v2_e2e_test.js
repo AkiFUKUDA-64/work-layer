@@ -182,6 +182,7 @@ function createMockState() {
 
   function handleEvents(req, res) {
     counts.events++;
+    (counts.sinceSeen = counts.sinceSeen || []).push(new URL(req.url, 'http://x').searchParams.get('since'));
     if (eventMode === 'not_modified') {
       res.writeHead(304, { 'ETag': '"ev-1"' });
       res.end();
@@ -191,13 +192,14 @@ function createMockState() {
       relayInjected = true;
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'ETag': '"ev-2"' });
       res.end(JSON.stringify({
-        cursor: 'ev_2',
-        events: [{ id: 'ev_2', type: 'request_created', at: '2026-12-31T12:05:00+09:00' }]
+        ok: true,
+        latest: 2,
+        events: [{ id: 2, at: '2026-12-31T12:05:00+09:00', kind: 'request_created' }]
       }));
       return;
     }
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'ETag': '"ev-1"' });
-    res.end(JSON.stringify({ cursor: 'ev_1', events: [] }));
+    res.end(JSON.stringify({ ok: true, latest: 1, events: [] }));
   }
 
   return {

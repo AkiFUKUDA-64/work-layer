@@ -54,7 +54,7 @@
       else if (Array.isArray(payload.items)) list = payload.items;
       else if (Array.isArray(payload.data)) list = payload.data;
 
-      var cands = ['cursor', 'next_cursor', 'last_id', 'latest_id', 'seq', 'version', 'rev', 'updated_at', 'ts'];
+      var cands = ['latest', 'cursor', 'next_cursor', 'last_id', 'latest_id', 'seq', 'version', 'rev', 'updated_at', 'ts'];
       for (var i = 0; i < cands.length; i++) {
         var v = payload[cands[i]];
         if (v !== undefined && v !== null && v !== '') {

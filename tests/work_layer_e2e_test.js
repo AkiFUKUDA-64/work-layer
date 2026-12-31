@@ -274,7 +274,7 @@ function startServer(backend) {
       if (!fp.startsWith(WEB) || !fs.existsSync(fp)) { res.writeHead(404); res.end('not found'); return; }
       let data = fs.readFileSync(fp);
       if (p === '/config.js') {
-        data = Buffer.from(data.toString('utf8').replace(/API_URL:\s*'[^']+'/, "API_URL: '/__api'"));
+        data = Buffer.from(data.toString('utf8').replace(/API_URL:\s*'[^']+'/, "API_URL: '/__api'").replace(/RELAY_URL:\s*'[^']*'/, "RELAY_URL: ''"));
       } else if (p === '/index.html') {
         data = Buffer.from(data.toString('utf8')
           .replace(/<script src="https:\/\/accounts\.google\.com\/gsi\/client"[^>]*><\/script>/, '')
