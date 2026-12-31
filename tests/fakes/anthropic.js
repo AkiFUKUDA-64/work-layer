@@ -24,6 +24,7 @@ module.exports = () => new Promise((ready) => {
       else if (/長い作業/.test(ask)) out = [{ tool: 'Bash', input: { command: 'touch started.txt; sleep 61.73; touch finished.txt' } }];
       else if (/記憶テスト/.test(ask)) out = [{ tool: 'mcp__work__work_remember', input: { summary: '同期は60分ごとに動かす', body: '短くすると制限にかかる。60分ごとで安定。' } }, { tool: 'mcp__work__work_remember', input: { summary: '見送る: 今日だけの状況' } }];
       else if (/記憶を使うテスト/.test(ask)) out = [{ tool: 'mcp__work__work_recall', input: { ids: ['M001'] } }];
+      else if (/記憶を探すテスト/.test(ask)) out = [{ tool: 'mcp__work__work_search', input: { subject: 'LMS同期・課題管理', predicate: '決まり' } }];
       else if (/番号テスト/.test(ask)) out = [{ text: '連絡先は 090-1234-5678 です。' }];
       else if (/長文テスト/.test(ask)) out = [{ text: '一つ目の文です。'.repeat(40), slow: 25 }];
       res.writeHead(200, { 'Content-Type': 'text/event-stream', ...(self.overage ? { 'anthropic-ratelimit-unified-status': 'rejected', 'anthropic-ratelimit-unified-representative-claim': 'five_hour', 'anthropic-ratelimit-unified-reset': String(Math.floor(Date.now() / 1000) + 3600), 'anthropic-ratelimit-unified-overage-status': 'allowed', 'anthropic-ratelimit-unified-overage-in-use': 'true' } : {}) });

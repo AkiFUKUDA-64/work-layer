@@ -155,4 +155,7 @@ a.btn { text-decoration: none; color: inherit; } a.btn.primary { color: var(--on
 .mem-item { border-bottom: 1px solid var(--line); padding: 10px 0; }
 .mem-item summary { cursor: pointer; list-style: none; line-height: 1.55; } .mem-item summary::-webkit-details-marker { display: none; }
 .mem-item small { display: block; font-size: 12px; color: var(--sub); }
+.mem-fact { line-height: 1.55; } .mem-fact.past span { color: var(--sub); }
+.mem-when { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; margin-bottom: 8px; font-size: 14px; }
+.mem-when input[type=date] { padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); font-size: 16px; }
 .mem-body { padding: 8px 0 4px; white-space: pre-wrap; font-size: 14px; }

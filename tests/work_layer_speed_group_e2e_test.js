@@ -183,7 +183,7 @@ function createMockState() {
       return;
     }
     if (act === 'wk_graph') {
-      cb({ ok: true, data: { measured: false, summary_label: '未計測', ais: [{ id: 'ムニン', name: 'ムニン', units: ['u_work'] }, { id: 'フギン', name: 'フギン', units: ['u_work', 'u_lms'] }], memories: [{ id: 'M001', field: '窓口', summary: '画面方針', ai_count: 2 }], ai_edges: [{ a: 'ムニン', b: 'フギン', measured: false }], ai_memory_edges: [] } });
+      cb({ ok: true, data: { measured: true, summary_label: '使用記録 2件', chats: [{ id: 'u_work', name: '作業層', written: 1, used: ['M001'] }, { id: 'u_lms', name: 'LMS同期', written: 0, used: ['M001'] }], memories: [{ id: 'M001', field: '窓口', summary: '画面方針', unit_id: 'u_work', used_in: ['u_work', 'u_lms'] }], chat_edges: [{ a: 'u_work', b: 'u_lms', measured: true, strength: 1, label: '1.000' }] } });
       return;
     }
     cb({ ok: true, data: { ok: true } });

@@ -9,7 +9,7 @@ var makeGas = require('./fake_gas').makeGas;
 
 var ROOT = path.join(__dirname, '..');
 var GAS_DIR = path.join(ROOT, 'gas');
-var GAS_FILES = ['定義.js', '認証.js', '台帳.js', '通知.js', '記憶.js', '承認.js', '依頼.js', '連携.js', '移行.js', 'API.js'];
+var GAS_FILES = ['定義.js', '認証.js', '台帳.js', '通知.js', '記憶.js', '事実.js', '承認.js', '依頼.js', '連携.js', '移行.js', 'API.js'];
 
 function makeWorkHarness(initialNowIso, opts) {
   opts = opts || {};
@@ -417,21 +417,193 @@ check('6) ダミー個人情報（報告・承認カード発行双方）で全�
   assert.ok(h6.progressContent('u_board').indexOf('現在の状態: 全体停止') >= 0);
 });
 
-check('7) 強さ検算: S=0.237（小数第3位まで・同日重複排除・未計測表示）', function () {
+check('7) 共有はサイドチャット（単位）どうし: S=0.237（小数第3位まで・同日重複排除）、AIが同じでも別でも結果は変わらない', function () {
   var h7 = makeWorkHarness('2026-12-31T12:00:00+09:00');
   h7.ctx.wkInit();
+  var req = function (unit) { return h7.owner('wk_submit', { unit_id: unit, body: '【架空】共有の強さ' }).data.request.id; };
+  var a1 = req('u_lms'), a2 = req('u_lms'), b1 = req('u_hakosuu');
   var sh = h7.getSpreadsheet().getSheetByName('記憶使用');
-  sh.appendRow(['2026-12-31', 'AI-A', 'M1', 'REQ-T1']);
-  sh.appendRow(['2026-12-31', 'AI-A', 'M1', 'REQ-T2']);
-  sh.appendRow(['2026-12-28', 'AI-A', 'M1', 'REQ-T3']);
-  sh.appendRow(['2026-12-30', 'AI-A', 'M2', 'REQ-T4']);
-  sh.appendRow(['2026-12-29', 'AI-B', 'M1', 'REQ-T5']);
-  sh.appendRow(['2026-12-31', 'AI-B', 'M3', 'REQ-T6']);
-  var edge = h7.owner('wk_graph', { today: '2026-12-31' }).data.ai_edges.filter(function (e) {
-    return (e.a === 'AI-A' && e.b === 'AI-B') || (e.a === 'AI-B' && e.b === 'AI-A');
-  })[0];
-  assert.strictEqual(edge.strength, 0.237);
-  assert.strictEqual(edge.label, '0.237');
+  [['2026-12-31', 'フギン', 'M1', a1], ['2026-12-31', 'ムニン', 'M1', a2], ['2026-12-28', 'フギン', 'M1', a1], ['2026-12-30', 'フギン', 'M2', a2],
+    ['2026-12-29', 'フギン', 'M1', b1], ['2026-12-31', 'フギン', 'M3', b1], ['2026-12-31', 'Claude', 'M1', 'REQ-NONE'], ['2026-12-31', 'Claude', 'M1', '']]
+    .forEach(function (r) { sh.appendRow(r); });
+  var g = h7.owner('wk_graph', { today: '2026-12-31' }).data;
+  assert.deepStrictEqual(g.chat_edges, [{ a: 'u_lms', b: 'u_hakosuu', measured: true, strength: 0.237, label: '0.237', kind: 'strength', shared_memories: ['M1'], handed_memories: [] }]);
+  assert.strictEqual(g.chats.length, 22);
+  assert.deepStrictEqual(g.memories.filter(function (m) { return m.id === 'M1'; })[0].used_in.sort(), ['u_hakosuu', 'u_lms']);
+  // 依頼が分からない古い行は強さに入れず、件数だけ示す。前の版の画面が読む項目（AIごと）は残す
+  assert.strictEqual(g.unplaced_usage, 2);
+  assert.ok(g.ais.length && g.ai_edges.length && g.ai_memory_edges.length && g.memories[0].used_by.length);
+});
+
+check('7a) 同じAIが2つのサイドチャットで使っても共有になり、片方で書いた記憶をもう片方が使えば受け渡しになる', function () {
+  var h = makeWorkHarness('2026-12-31T12:00:00+09:00');
+  h.ctx.wkInit();
+  h.ai('ムニン', 'wk_memory', { unit_id: 'u_lms', summary: '架空の決まり' });
+  var use = function (unit) {
+    var r = h.owner('wk_submit', { unit_id: unit, body: '【架空】使う', assignee: 'フギン' }).data.request.id;
+    assert.strictEqual(h.ai('フギン', 'wk_recall', { request_id: r, ids: ['M001'] }).ok, true);
+  };
+  use('u_materials');
+  var e = h.owner('wk_graph').data.chat_edges;
+  assert.deepStrictEqual(e.map(function (x) { return [x.a, x.b, x.kind, x.measured, x.strength, x.handed_memories]; }), [['u_lms', 'u_materials', 'handoff', false, null, ['M001']]]);
+  use('u_lms');
+  e = h.owner('wk_graph').data.chat_edges;
+  assert.deepStrictEqual(e.map(function (x) { return [x.a, x.b, x.kind, x.strength]; }), [['u_lms', 'u_materials', 'strength', 1]]);
+});
+
+check('7c) 事実の書き込み: 根拠なし・不正な日付・無い端点・信頼度の範囲外・知らない述語・ムニン以外を断り、何も書かない', function () {
+  var h = makeWorkHarness('2026-12-31T12:00:00+09:00');
+  h.ctx.wkInit();
+  h.ai('ムニン', 'wk_memory', { unit_id: 'u_lms', summary: '同期の決まり' });
+  var ok = { subject: 'u_lms', predicate: '決まり', topic: '同期の間隔', object: '60分', valid_from: '2026-12-01', source: ['M001'], confidence: 0.9 };
+  var tryWith = function (o) { var p = {}; Object.keys(ok).forEach(function (k) { p[k] = ok[k]; }); Object.keys(o).forEach(function (k) { p[k] = o[k]; }); return h.ai('ムニン', 'wk_fact', p).code; };
+  assert.strictEqual(tryWith({ source: [] }), 'SOURCE_REQUIRED');
+  assert.strictEqual(tryWith({ source: undefined }), 'SOURCE_REQUIRED');
+  assert.strictEqual(tryWith({ source: ['M999'] }), 'SOURCE_NOT_FOUND');
+  assert.strictEqual(tryWith({ source: ['M001', 'REQ-NONE'] }), 'SOURCE_NOT_FOUND');
+  ['2026-02-30', '2026/12/01', '昨日', 20261201].forEach(function (d) { assert.strictEqual(tryWith({ valid_from: d }), 'INVALID_DATE', String(d)); });
+  assert.strictEqual(tryWith({ valid_to: '2026-12-01' }), 'INVALID_DATE');
+  assert.strictEqual(tryWith({ valid_to: '2026-11-30' }), 'INVALID_DATE');
+  assert.strictEqual(tryWith({ subject: 'u_nothing' }), 'SUBJECT_NOT_FOUND');
+  assert.strictEqual(tryWith({ subject: 'M001' }), 'SUBJECT_NOT_FOUND'); // 定義域の外
+  assert.strictEqual(tryWith({ subject: 'フギン', predicate: '受け持つ', object: '無い案件' }), 'OBJECT_NOT_FOUND');
+  assert.strictEqual(tryWith({ predicate: '期日', object: '来週' }), 'INVALID_DATE'); // 値域の外
+  assert.strictEqual(tryWith({ predicate: '依存する', object: 'u_lms' }), 'INVALID_FACT');
+  assert.strictEqual(tryWith({ predicate: '好き' }), 'UNKNOWN_PREDICATE');
+  assert.strictEqual(tryWith({ predicate: 'constructor' }), 'UNKNOWN_PREDICATE');
+  [0, -0.1, 1.01, '0.9', null].forEach(function (c) { assert.strictEqual(tryWith({ confidence: c }), 'INVALID_CONFIDENCE', String(c)); });
+  assert.strictEqual(tryWith({ op: 'delete' }), 'INVALID_PARAMS');
+  assert.strictEqual(h.ai('フギン', 'wk_fact', ok).code, 'FORBIDDEN_ROLE');
+  assert.strictEqual(h.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '壊れた事実つき', facts: [{ subject: 'u_lms', predicate: '期日', object: 'いつか' }] }).code, 'INVALID_DATE');
+  // まとめて書くときも、1件でも合わなければ全部やめる。記憶の本文も書かない
+  assert.strictEqual(h.ai('ムニン', 'wk_fact', { facts: [ok, { subject: 'u_lms', predicate: '決まり', object: 'x' }] }).code, 'SOURCE_REQUIRED');
+  assert.strictEqual(h.ai('ムニン', 'wk_memory', { unit_id: 'u_lms', summary: '書かれない記憶', facts: [{ subject: 'u_x', predicate: '決まり', object: 'x' }] }).code, 'SUBJECT_NOT_FOUND');
+  var g = h.owner('wk_graph').data;
+  assert.deepStrictEqual([g.facts.length, g.memories.length, g.candidates.length], [0, 1, 0]);
+  assert.strictEqual(tryWith({}), undefined);
+  assert.strictEqual(h.owner('wk_graph').data.facts.length, 1);
+  // 個人情報は全体停止
+  assert.strictEqual(h.ai('ムニン', 'wk_fact', { subject: 'u_lms', predicate: '決まり', object: 'leak@example.test', source: ['M001'] }).stopped, true);
+});
+
+check('7d) 期間: 新しい事実で古い方が閉じ、いまの検索には出ず、時点を指定すると出る。消えずに残る', function () {
+  var h = makeWorkHarness('2026-12-31T12:00:00+09:00');
+  h.ctx.wkInit();
+  h.ai('ムニン', 'wk_memory', { unit_id: 'u_lms', summary: '同期は60分ごと', facts: [{ subject: 'LMS同期・課題管理', predicate: '決まり', topic: '同期の間隔', object: '60分', valid_from: '2026-12-01' }] });
+  var find = function (p) { return h.ai('フギン', 'wk_memory_search', p).data; };
+  var objs = function (p) { return find(p).facts.map(function (x) { return x.object; }); };
+  assert.deepStrictEqual(objs({ subject: 'u_lms' }), ['60分']);
+  var w = h.ai('ムニン', 'wk_memory', { unit_id: 'u_lms', summary: '同期は30分ごとに変更', facts: [{ subject: 'u_lms', predicate: '決まり', topic: '同期の間隔', object: '30分', valid_from: '2026-12-20' }] }).data;
+  assert.deepStrictEqual(w.facts, [{ id: 'F002', duplicate: false, closed: ['F001'] }]);
+  assert.deepStrictEqual(objs({ subject: 'u_lms' }), ['30分']);
+  assert.deepStrictEqual(objs({ subject: 'u_lms', at: '2026-12-10' }), ['60分']);
+  assert.deepStrictEqual(objs({ subject: 'u_lms', at: '2026-12-19' }), ['60分']);
+  assert.deepStrictEqual(objs({ subject: 'u_lms', at: '2026-12-20' }), ['30分'], '切り替わる日に2つ出ない');
+  assert.deepStrictEqual(objs({ subject: 'u_lms', at: '2026-11-30' }), []);
+  var all = find({ subject: 'u_lms', at: 'all' });
+  assert.deepStrictEqual(all.facts.map(function (x) { return [x.object, x.tense, x.valid_to]; }), [['60分', '過去', '2026-12-20'], ['30分', '今', '']]);
+  assert.ok(/【終了】.*60分/.test(all.text) && !/【終了】.*30分/.test(all.text));
+  // 過去のものになった記憶は、渡す索引にも近い記憶にも混ざらない。開けば注意が付く
+  var r = h.owner('wk_submit', { unit_id: 'u_lms', body: '【架空】同期の見直し', assignee: 'フギン' }).data.request.id;
+  assert.deepStrictEqual(h.ai('フギン', 'wk_next', {}).data.items[0].memory_ids, ['M002']);
+  assert.deepStrictEqual(h.owner('wk_unit', { unit_id: 'u_lms' }).data.memories.map(function (m) { return m.id; }), ['M002']);
+  assert.deepStrictEqual(find({ query: '同期の間隔' }).memories.map(function (m) { return m.id; }), ['M002']);
+  assert.deepStrictEqual(find({ query: '同期の間隔', at: 'all' }).memories.map(function (m) { return m.id; }).sort(), ['M001', 'M002']);
+  var opened = h.ai('フギン', 'wk_recall', { request_id: r, ids: ['M001'] }).data.memories[0];
+  assert.ok(opened.past && /過去のもの/.test(opened.text) && /【終了】/.test(opened.text));
+  assert.strictEqual(h.owner('wk_graph').data.memories[0].past !== '', true);
+  // 手で閉じる: 理由が要る。二重には閉じられない
+  assert.strictEqual(h.ai('ムニン', 'wk_fact', { op: 'close', id: 'F002' }).code, 'REASON_REQUIRED');
+  assert.strictEqual(h.ai('ムニン', 'wk_fact', { op: 'close', id: 'F002', valid_to: '2026-12-01', reason: 'x' }).code, 'INVALID_DATE');
+  assert.strictEqual(h.ai('ムニン', 'wk_fact', { op: 'close', id: 'F002', reason: '同期をやめた' }).ok, true);
+  assert.strictEqual(h.ai('ムニン', 'wk_fact', { op: 'close', id: 'F002', reason: '同期をやめた' }).code, 'FACT_CLOSED');
+  assert.deepStrictEqual(objs({ subject: 'u_lms' }), []);
+  assert.deepStrictEqual(objs({ subject: 'u_lms', at: '2026-12-30' }), ['30分']);
+  assert.strictEqual(h.owner('wk_graph').data.facts.length, 2);
+});
+
+check('7e) 期間の重なり: 後から分かった昔の事実は次の開始日で終わり、同じ事実は根拠だけ足し、同じ日の書き直しは訂正になる', function () {
+  var h = makeWorkHarness('2026-12-31T12:00:00+09:00');
+  h.ctx.wkInit();
+  h.ai('ムニン', 'wk_memory', { unit_id: 'u_lms', summary: '一つ目の記憶' }); h.ai('ムニン', 'wk_memory', { unit_id: 'u_lms', summary: '別の話題' });
+  var add = function (object, from, more) { var p = { subject: 'u_lms', predicate: '決まり', topic: '間隔', object: object, valid_from: from, source: ['M001'] }; Object.keys(more || {}).forEach(function (k) { p[k] = more[k]; }); return h.ai('ムニン', 'wk_fact', p); };
+  var at = function (d) { return h.ai('フギン', 'wk_memory_search', { subject: 'u_lms', at: d }).data.facts.map(function (x) { return x.object; }); };
+  add('B', '2026-12-10');
+  add('A', '2026-12-01');
+  assert.deepStrictEqual([at('2026-12-05'), at('2026-12-10')], [['A'], ['B']]);
+  assert.deepStrictEqual(add('B', '2026-12-12', { source: ['M002'] }).data.results, [{ id: 'F001', duplicate: true, closed: [] }]);
+  assert.deepStrictEqual(h.owner('wk_graph').data.facts[0].source, ['M001', 'M002']);
+  assert.strictEqual(add('C', '2026-12-15', { valid_to: '2026-12-20' }).code, 'FACT_OVERLAP');
+  assert.strictEqual(add('C', '2026-12-05', { valid_to: '2026-12-15' }).code, 'FACT_OVERLAP');
+  add('B2', '2026-12-10');
+  assert.deepStrictEqual([at('2026-12-10'), at('all')], [['B2'], ['A', 'B2']]);
+  assert.strictEqual(h.owner('wk_graph').data.facts.length, 3, '訂正前も残る');
+});
+
+check('7f) 検索の役割分担: 件数・否定・「無いもの」・弱い関係・言い回し違いを、それぞれの検索で引ける', function () {
+  var h = makeWorkHarness('2026-12-31T12:00:00+09:00');
+  h.ctx.wkInit();
+  h.ai('ムニン', 'wk_memory', { unit_id: 'u_lms', summary: '同期は制限にかかるので間を空ける', body: '短い間隔で呼ぶと拒否される' });
+  h.ai('ムニン', 'wk_memory', { unit_id: 'u_meal', summary: '買い物リストは金曜に作る' });
+  h.ai('ムニン', 'wk_fact', { facts: [
+    { subject: 'u_lms', predicate: '期日', topic: '見直し', object: '2027-01-08', source: ['M001'] },
+    { subject: 'u_report', predicate: '期日', topic: '提出', object: '2027-01-08', source: ['M001'] },
+    { subject: 'フギン', predicate: '受け持つ', topic: '監視', object: 'LMS同期・課題管理', source: ['M001'], confidence: 0.4 },
+    { subject: 'M002', predicate: '関連する', object: 'u_lms', source: ['M002'] }
+  ] });
+  var f = function (p) { return h.ai('Claude', 'wk_memory_search', p).data; };
+  assert.deepStrictEqual([f({ predicate: '期日', count: true }).total, f({ count: true }).by_predicate], [2, { '期日': 2, '受け持つ': 1 }]);
+  assert.strictEqual(f({ predicate: '期日', missing: true }).total, 20);
+  assert.deepStrictEqual(f({ predicate: '期日', not_object: '2027-01-08' }).facts, []);
+  assert.deepStrictEqual(f({ object: 'LMS同期・課題管理' }).facts.map(function (x) { return x.subject; }), ['フギン']);
+  assert.ok(/未確認/.test(f({ subject: 'フギン' }).text));
+  // 弱い関係は、名指ししたときだけ。向きは問わない
+  assert.ok(f({ subject: 'u_lms' }).facts.every(function (x) { return !x.weak; }));
+  assert.strictEqual(f({ subject: 'M002', predicate: '関連する' }).total, 1);
+  assert.strictEqual(f({ object: 'M002', predicate: '関連する' }).total, 1);
+  assert.deepStrictEqual(f({ query: '呼び出しの間隔が短いと拒否された' }).memories.map(function (m) { return m.id; }), ['M001']);
+  assert.ok(/構造|predicate/.test(f({ query: '買い物は全部で何件' }).hint));
+  assert.strictEqual(h.ai('Claude', 'wk_memory_search', {}).code, 'INVALID_PARAMS');
+  assert.strictEqual(h.ai('Claude', 'wk_memory_search', { subject: 'u_lms', at: '2026-13-01' }).code, 'INVALID_DATE');
+  assert.strictEqual(h.rows('記憶使用').length, 0, '探しただけでは使ったことにしない');
+});
+
+check('7g) 候補に添えた事実は採用まで効かず、採用すると記憶と依頼を根拠に書かれる', function () {
+  var h = makeWorkHarness('2026-12-31T12:00:00+09:00');
+  h.ctx.wkInit();
+  var r = h.owner('wk_submit', { unit_id: 'u_lms', body: '【架空】候補' }).data.request.id;
+  h.ai('フギン', 'wk_propose', { request_id: r, summary: '次の見直し日', facts: [{ subject: 'u_lms', predicate: '期日', topic: '見直し', object: '2027-01-08' }] });
+  h.ai('フギン', 'wk_propose', { request_id: r, summary: '事実の無い候補' });
+  var g = h.owner('wk_graph').data;
+  assert.deepStrictEqual([g.facts.length, g.candidates.length, g.candidates[0].facts.length], [0, 2, 1]);
+  h.ai('ムニン', 'wk_memory', { candidate_id: 'C002', reject: true });
+  assert.deepStrictEqual(h.ai('ムニン', 'wk_memory', { candidate_id: 'C001' }).data.facts, [{ id: 'F001', duplicate: false, closed: [] }]);
+  assert.deepStrictEqual(h.owner('wk_graph').data.facts[0].source, ['M001', r]);
+});
+
+check('7h) 点検: 取りこぼし・未接続・空白・重複・矛盾・根拠切れを見つけ、直すと消える', function () {
+  var h = makeWorkHarness('2026-12-20T12:00:00+09:00');
+  h.ctx.wkInit();
+  h.ai('ムニン', 'wk_memory', { unit_id: 'u_lms', summary: '同期の間隔は60分', facts: [{ subject: 'u_lms', predicate: '状況', topic: '試験期間', object: '休止', valid_from: '2026-12-20', valid_to: '2026-12-25' }] });
+  h.ai('ムニン', 'wk_memory', { unit_id: 'u_lms', summary: '同期の間隔は60分です' });
+  h.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '忘れられた候補' });
+  h.advanceMin(60 * 24 * 10);
+  var st = h.ctx.wkStorage_(), facts = h.ctx.wkReadFacts_(st);
+  // 手作業の書き換えなどで壊れた場合: 重なる事実・根拠の無い事実・読めない行
+  [['F002', '決まり', 'A', 'M001'], ['F003', '決まり', 'B', 'M777']].forEach(function (x) {
+    facts.items.push({ id: x[0], subject: 'u_lms', subject_kind: '単位', predicate: x[1], topic: '方式', object: x[2], object_kind: '値', valid_from: '2026-12-01', valid_to: '', recorded_at: '', source: [x[3]], confidence: 1, by: '' });
+  });
+  facts.broken.push('- {壊れた行');
+  h.ctx.wkSaveFacts_(st, facts);
+  var c = h.ai('ムニン', 'wk_memory_check', {}).data;
+  assert.deepStrictEqual(c.counts, { '取りこぼし': 1, '根拠切れ': 1, '未接続': 1, '矛盾': 1, '空白': 1, '重複': 1, '読めない行': 1 });
+  assert.strictEqual(h.ai('フギン', 'wk_memory_check', {}).code, 'FORBIDDEN_ROLE');
+  h.ai('ムニン', 'wk_fact', { subject: 'M002', predicate: '置き換える', object: 'M001', source: ['M002'] });
+  h.ai('ムニン', 'wk_memory', { candidate_id: 'C001', reject: true });
+  h.ai('ムニン', 'wk_fact', { op: 'close', id: 'F003', valid_to: '2026-12-01', reason: '誤り' });
+  h.ai('ムニン', 'wk_fact', { subject: 'u_lms', predicate: '状況', topic: '試験期間', object: '再開', valid_from: '2026-12-25', source: ['M002'] });
+  c = h.ai('ムニン', 'wk_memory_check', {}).data;
+  assert.deepStrictEqual(c.counts, { '根拠切れ': 1, '読めない行': 1 }, '読めない行は消さずに残す');
 });
 
 check('7b) 記憶の候補: 各AIは候補を出すだけ、採否と書き込みはムニン、使った記録は実在する記憶だけ', function () {

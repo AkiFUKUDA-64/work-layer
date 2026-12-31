@@ -209,8 +209,19 @@ async function groupD() {
     await o.until(() => o.of(use, 'step').some((m) => /記憶を参照: M001/.test(m.text)), '参照の表示'); await idle(o, use, '参照');
     const g2 = await mem();
     assert.deepStrictEqual(g2.memories[0].used_by, ['フギン']);
+    assert.deepStrictEqual(g2.memories[0].used_in, ['u_lms']);
     assert.ok(/work_recall/.test(h.ai.seen.at(-2).system + h.ai.seen.at(-2).words) && /M001/.test(h.ai.seen.at(-2).system + h.ai.seen.at(-2).words));
     ok('D2. 次の会話へ索引が渡り、本文を開いた記憶だけが使用として記録される');
+
+    // 会話中のAIが、いま有効な事実と似た記憶を調べる
+    await w.ai('ムニン', 'wk_fact', { subject: 'u_lms', predicate: '決まり', topic: '間隔', object: '90分', valid_from: '2026-01-01', valid_to: '2026-06-01', source: ['M001'] });
+    await w.ai('ムニン', 'wk_fact', { subject: 'u_lms', predicate: '決まり', topic: '間隔', object: '60分', valid_from: '2026-06-01', source: ['M001'] });
+    const { request_id: look } = await o.do('wk_chat_send', { unit_id: 'u_lms', ai: 'フギン', text: '記憶を探すテスト' });
+    await idle(o, look, '検索');
+    const said = o.of(look, 'text').at(-1).text;
+    assert.ok(/60分/.test(said) && !/90分/.test(said), said);
+    assert.deepStrictEqual((await mem()).memories[0].used_by, ['フギン']);
+    ok('D2b. 会話中のAIは work_search で、いま有効な事実だけを受け取る');
 
     // 整理に失敗しても起動を繰り返さない。次の候補が来たときに残りも一緒に扱う
     const starts = () => board.posts.filter((p) => /^MEM-/.test(p.id)).length, before = starts();
@@ -365,7 +376,8 @@ async function groupE() {
     const { StreamableHTTPClientTransport } = await import('../agent-server/node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js');
     const app = new Client({ name: 'test', version: '1' });
     await app.connect(new StreamableHTTPClientTransport(new URL(w.url + '/mcp'), { requestInit: { headers: { Authorization: 'Bearer ' + KEYS.Claude } } }));
-    assert.deepStrictEqual((await app.listTools()).tools.map((t) => t.name), ['work_inbox', 'work_wait', 'work_reply', 'work_recall', 'work_remember', 'work_gate']);
+    assert.deepStrictEqual((await app.listTools()).tools.map((t) => t.name), ['work_inbox', 'work_wait', 'work_reply', 'work_recall', 'work_remember', 'work_search', 'work_gate']);
+    assert.ok(/事実（.*の時点）: 0件/.test((await app.callTool({ name: 'work_search', arguments: { predicate: '期日' } })).content[0].text));
     ok('E1. Claude席の鍵でだけコネクタにつながる（公式MCPクライアントで確認）。鍵なし・別の鍵・URLに書いた鍵は断る');
 
     const calls = h.ai.seen.length;

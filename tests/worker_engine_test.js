@@ -13,7 +13,7 @@ const cmd = (h, action, params, id, ai) => h.execute({ action, params, command_i
 /** 承認待ち・承認済み・使用済み・停止・記憶・数式風の本文を含む台帳を作る（GAS/Workerどちらの試験台でも可） */
 function seed(h) {
   h.ctx.wkInit();
-  h.ai('ムニン', 'wk_memory', { unit_id: 'u_lms', summary: '同期は60分周期', body: '架空の本文\n2行目' });
+  h.ai('ムニン', 'wk_memory', { unit_id: 'u_lms', summary: '同期は60分周期', body: '架空の本文\n2行目', facts: [{ subject: 'u_lms', predicate: '決まり', topic: '間隔', object: '60分', valid_from: '2026-12-01' }] });
   const mk = (unit, body) => h.owner('wk_submit', { unit_id: unit, body }).data.request.id;
   const gate = (rid, kind, target) => h.ai('フギン', 'wk_gate', { request_id: rid, kind, target, what_changes: '変更', audit_result: '監査OK', rollback: 'revert', content: 'c-' + target }).data;
   const a = mk('u_lms', '=1+1 で始まる架空の依頼'), b = mk('u_materials', '【架空】削除の承認済み'), c = mk('u_textbook', '【架空】報告まで');
@@ -157,12 +157,52 @@ check('GAS版とWorker版で同じ操作をすると、画面データが一致�
   const g = gasHarness()('2026-12-31T10:00:00+09:00'), w = makeWorkHarness('2026-12-31T10:00:00+09:00');
   seed(g); seed(w);
   // 番号・指紋は毎回変わるので伏せる。Drive のURLと、Worker版で増えた項目は比較から除く
-  const norm = (o) => JSON.parse(JSON.stringify(o, (k, v) => (['progress_url', 'last_event', 'ai_received', 'stream_seq', 'single', 'hash'].includes(k) ? undefined : v))
+  const norm = (o) => JSON.parse(JSON.stringify(o, (k, v) => (['progress_url', 'last_event', 'ai_received', 'stream_seq', 'single', 'hash', 'recorded_at'].includes(k) ? undefined : v))
     .replace(/(REQ|APR)-\d+-[0-9A-F]+/g, '$1').replace(/"'(=|-)/g, '"$1'));
   // 同時刻のものは元の並び順のまま比較する
   for (const [a, p] of [['wk_home'], ['wk_unit', { unit_id: 'u_lms' }], ['wk_unit', { unit_id: 'u_textbook' }], ['wk_records'], ['wk_graph']]) {
     assert.deepStrictEqual(norm(w.owner(a, p).data), norm(g.owner(a, p).data), a);
   }
+});
+
+check('記憶の定期点検: 7日おきに1回だけ調べ、見つかったときだけ見張りへ知らせる。候補があれば候補を先に知らせる', () => {
+  const h = makeWorkHarness('2026-12-20T12:00:00+09:00');
+  h.ctx.wkInit();
+  const notices = () => h.engine.watchView().requests.filter((r) => /^MEM-/.test(r.id)), due = () => h.engine.nextWakeMs();
+  assert.strictEqual(due(), null, '記憶が無い間は予約しない');
+  h.ai('ムニン', 'wk_memory', { unit_id: 'u_lms', summary: '事実の無い記憶' });
+  assert.strictEqual(due(), Date.parse('2026-12-21T04:30:00+09:00'));
+  h.engine.tick(); assert.deepStrictEqual(notices(), []);
+  h.advanceMin(16.5 * 60); h.engine.tick();
+  assert.strictEqual(notices()[0].id, 'MEM-K20261221');
+  assert.ok(/wk_memory_check/.test(notices()[0].next_step) && notices()[0].assignee === 'ムニン');
+  assert.strictEqual(due(), Date.parse('2026-12-28T04:30:00+09:00'));
+  const note = { action: 'watch_note', wkey: h.engine.env.WORK_KEY_WATCH, params: { id: 'MEM-K20261221' } };
+  if (note.wkey) { h.engine.watchNote(note); assert.strictEqual(notices()[0].noted, true); }
+  h.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '新しい候補' });
+  assert.deepStrictEqual(notices().map((r) => r.id), ['MEM-C001']);
+  h.ai('ムニン', 'wk_memory', { candidate_id: 'C001', reject: true });
+  // 中身が同じなら、次の点検では知らせ直さない
+  h.advanceMin(7 * 24 * 60); h.engine.tick(); assert.deepStrictEqual(notices(), []);
+  // 直した後は、呼び直すと0件になる
+  h.ai('ムニン', 'wk_fact', { subject: 'u_lms', predicate: '決まり', object: '架空', source: ['M001'] });
+  assert.strictEqual(h.ai('ムニン', 'wk_memory_check', {}).data.total, 0);
+  assert.strictEqual(due(), Date.parse('2027-01-04T04:30:00+09:00'));
+});
+
+check('後方互換: 前の版が書いた記憶・候補・使用記録がそのまま読め、前の版は事実の行を読み飛ばすだけで済む', () => {
+  const h = makeWorkHarness('2026-12-31T12:00:00+09:00');
+  h.ctx.wkInit();
+  const old = { '索引.md': '# 作業層 共有記憶 索引\n\n- [M001] (u_lms/学習) 前の版の記憶 | file:M001.md | updated:2026-12-30\n', 'M001.md': '# M001: 前の版の記憶\n\n- 単位: u_lms\n- 分野: 学習\n- 更新: 2026-12-30\n\n前の版の本文\n',
+    '候補.md': '# 作業層 記憶の候補（採否はムニン）\n<!-- next:2 -->\n\n- [C001] (u_lms/学習) 前の版の候補 | by:フギン | req: | target: | at:2026-12-31 | detail:"中身"\n' };
+  for (const [k, v] of Object.entries(old)) h.engine.store.putFile('記憶', k, v);
+  const g = h.owner('wk_graph').data;
+  assert.deepStrictEqual([g.memories.map((m) => m.id), g.candidates.map((c) => c.id), g.facts, g.memories[0].past], [['M001'], ['C001'], [], '']);
+  assert.strictEqual(h.owner('wk_memory_open', { id: 'M001' }).data.text, '前の版の本文');
+  h.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '事実つき', facts: [{ subject: 'u_lms', predicate: '決まり', object: 'x' }] });
+  const oldLine = /^- \[(C\d+)\] \(([^\/)]+)\/([^)]+)\) (.+?) \| by:([^|]*) \| req:(\S*) \| target:(\S*) \| at:(\d{4}-\d{2}-\d{2}) \| detail:(".*")$/;
+  const saved = h.engine.store.files.get('記憶/候補.md').split('\n');
+  assert.deepStrictEqual(saved.filter((l) => oldLine.test(l)).map((l) => oldLine.exec(l)[1]), ['C001', 'C002'], '前の版の読み方でも候補は2件とも読める');
 });
 
 function wire(g, w) {
@@ -197,7 +237,8 @@ check('移行: 5表・承認の証明・停止状態・記憶が件数も内容�
   const r = g.ctx.wkMigratePush();
   assert.strictEqual(r.ok, true, JSON.stringify(r.rows));
   const n = Object.fromEntries(r.rows.map((x) => [x.name, x.to]));
-  assert.deepStrictEqual([n['単位'], n['依頼'], n['承認'], n['記憶使用'], n['承認の証明'], n['記憶ファイル']], [22, 4, 2, 1, 2, 2]);
+  assert.deepStrictEqual([n['単位'], n['依頼'], n['承認'], n['記憶使用'], n['承認の証明'], n['記憶ファイル']], [22, 4, 2, 1, 2, 3]);
+  assert.deepStrictEqual(w.owner('wk_graph').data.facts.map((x) => [x.id, x.object, x.source]), [['F001', '60分', ['M001']]], '事実も記憶ファイルとして移る');
   assert.ok(n['出来事'] > 8);
   assert.ok(w.owner('wk_home').data.pending_gates.every((x) => !x.tampered));
   assert.strictEqual(w.owner('wk_decide', { approval_id: s.ga.approval_id, decision: 'approve', hash: s.ga.hash }).ok, true);

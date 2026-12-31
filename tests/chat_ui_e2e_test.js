@@ -119,7 +119,7 @@ const SHOT = process.env.SHOT_DIR;
     await b.until(`/貼り付けた返答/.test(document.getElementById('timeline').innerText) && !document.querySelector('[data-app]')`); await idle();
     ok('7b. 席と起動先を分けて表示。Antigravity・Claude Codeは自動で選ばれず、送った後はおまかせに戻る');
 
-    // 記憶: 2つの席が同じ記憶を使うと、つながり・索引・候補が画面に出る
+    // 記憶: 2つのサイドチャットで同じ記憶を使うと、つながり・索引・候補が画面に出る
     await fresh('u_lms'); await say('記憶テスト', 'フギン'); await b.until(`/記憶の候補を出しました/.test(document.getElementById('timeline').innerText)`, 10000); await idle();
     const seen = () => w.post({ action: 'wk_graph', key: login.key, params: {} }).then((r) => r.data);
     for (let i = 0; i < 100 && !(await seen()).memories.length; i++) await new Promise((r) => setTimeout(r, 50));
@@ -129,16 +129,26 @@ const SHOT = process.env.SHOT_DIR;
     await b.js(`document.getElementById('memBtn').click()`); const mem = () => b.js(`document.getElementById('memView').innerText`);
     await b.until(`!!document.querySelector('.mem-table')`, 10000, '強さの表');
     assert.ok(/1\.00/.test(await mem())); await shot('9_記憶_つながり');
-    await b.js(`document.querySelector('.mem-graph [data-ai="フギン"]').dispatchEvent(new MouseEvent('click'))`);
+    await b.js(`document.querySelector('.mem-graph [data-chat=u_lms]').dispatchEvent(new MouseEvent('click'))`);
     await b.until(`/M001 /.test(document.querySelector('.mem-used').innerText)`);
     await b.js(`document.querySelector('[data-tab=index]').click()`); await b.js(`document.querySelector('.mem-item').open = true`);
     await b.until(`/60分ごと/.test(document.querySelector('.mem-body').innerText)`); await shot('10_記憶_索引');
+    // 事実: はじめは今日有効なものだけ。日付を変えるとその時点が出る
+    await w.ai('ムニン', 'wk_fact', { facts: [{ subject: 'u_lms', predicate: '決まり', topic: '同期の間隔', object: '架空90分', valid_from: '2026-01-01', source: ['M001'] }, { subject: 'u_lms', predicate: '決まり', topic: '同期の間隔', object: '架空60分', valid_from: '2026-06-01', source: ['M001'] }] });
+    await b.js(`document.querySelector('[data-tab=facts]').click()`); await b.until(`!!document.querySelector('.mem-fact')`, 10000, '事実');
+    const factText = () => b.js(`[...document.querySelectorAll('.mem-fact')].map((x) => x.innerText).join('|')`);
+    assert.ok(/架空60分/.test(await factText()) && !/架空90分/.test(await factText())); await shot('10b_記憶_事実');
+    await b.js(`(() => { const i = document.querySelector('[data-when]'); i.value = '2026-03-01'; i.dispatchEvent(new Event('change')); })()`);
+    assert.ok(/架空90分/.test(await factText()) && !/架空60分/.test(await factText()));
+    await b.js(`(() => { const i = document.querySelector('[data-when]'); i.value = ''; i.dispatchEvent(new Event('change')); document.querySelector('[data-ended]').click(); })()`);
+    assert.ok(/終了: .*架空90分/.test(await factText()) && /架空60分/.test(await factText())); await shot('10c_記憶_終わった事実');
+    if (SHOT) { await size(390, true); await shot('11b_事実_スマホ'); await size(1280); }
     await b.js(`document.querySelector('[data-tab=cand]').click()`); await mem();
     assert.ok(!(await b.js(`!!window.__xss`)));
     if (SHOT) { await b.js(`document.querySelector('[data-tab=graph]').click()`); await size(390, true); await shot('11_記憶_スマホ'); await size(1280); }
     await b.js(`document.querySelector('.row').click()`);
     assert.ok(await b.js(`document.getElementById('memView').hidden && !document.getElementById('chatView').hidden`));
-    ok('7c. 記憶: 共有の強さが線と表で出て、索引から本文を読める。会話を選ぶと戻る');
+    ok('7c. 記憶: サイドチャットどうしの共有が線と表で出て、事実は時点で切り替わり、索引から本文を読める。会話を選ぶと戻る');
 
     const tips = () => b.js(`[...document.querySelectorAll('.row')].filter((x) => /AI活用カード/.test(x.innerText)).length`);
     await fresh('u_aitips'); await say('【架空】1通目'); await b.until(`document.getElementById('headName').textContent === 'AI活用カード'`, 10000, '題名');
