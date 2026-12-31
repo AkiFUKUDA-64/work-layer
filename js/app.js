@@ -20,6 +20,7 @@
 
   function showLogin(note) {
     if (window.WorkEvents) window.WorkEvents.stop();
+    if (window.WorkLive) window.WorkLive.stop();
     if (window.WorkLayer && window.WorkLayer.clearCache) window.WorkLayer.clearCache();
     setSyncChip('', false);
     only('loginView');
@@ -36,7 +37,17 @@
     only('appView');
     if ($('logoutBtn')) $('logoutBtn').classList.remove('hidden');
     if (window.WorkLayer) window.WorkLayer.open();
-    if (window.WorkEvents) {
+    if (window.WorkBackend.isWorker) {
+      window.WorkLive.start({
+        onMessage: function (m) { window.WorkLayer.onLive(m); },
+        onFallback: function () { window.WorkLayer.onRelayEvent(); },
+        onAuthLost: function () { showLogin('ログインの期限が切れました。もう一度ログインしてください。'); },
+        onStatus: function (st) {
+          var trial = window.WorkBackend.isTrial ? '試用: ' : '';
+          setSyncChip(trial + (st.state === 'live' ? '即時同期' : '再接続中'), st.state === 'live');
+        }
+      });
+    } else if (window.WorkEvents) {
       window.WorkEvents.start({
         onChange: function (ev) {
           if (window.WorkLayer && window.WorkLayer.onRelayEvent) {

@@ -1,16 +1,17 @@
 // Service Worker：作業層PWAの静的ファイルのみキャッシュする（GAS API・Googleログイン・中継/eventsは素通し）。
-var CACHE = 'worklayer-v3';
+var CACHE = 'worklayer-v4';
 var ASSETS = [
   './',
   'index.html',
-  'config.js?v=3',
-  'js/api.js?v=3',
-  'js/events.js?v=3',
-  'js/auth.js?v=3',
-  'js/ops.js?v=3',
-  'js/work.js?v=3',
-  'js/app.js?v=3',
-  'css/app.css?v=3',
+  'config.js?v=4',
+  'js/api.js?v=4',
+  'js/events.js?v=4',
+  'js/live.js?v=4',
+  'js/auth.js?v=4',
+  'js/ops.js?v=4',
+  'js/work.js?v=4',
+  'js/app.js?v=4',
+  'css/app.css?v=4',
   'manifest.webmanifest',
   'icons/icon-192.png',
   'icons/icon-512.png',

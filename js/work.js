@@ -75,6 +75,9 @@
     reconcileTimer: null,
     pendingRelayRefresh: false,
     deferredRender: false,
+    liveSeq: 0,             // 即時同期で反映済みの通し番号（古い一括読込で上書きしないため）
+    inflightJob: null,      // 送信中の操作
+    recordsTimer: null,
     notice: null,           // { cls, text }
     loadErr: ''
   };
@@ -127,10 +130,12 @@
     state.notice = text ? { text: text, cls: cls || 'ok' } : null;
   }
 
+  var INPUT_IDS = ['wkSideInput', 'wkNewBody', 'wkDecComment', 'wkNewUnit', 'wkAssignSel'];
+
   function isTypingInForm() {
     var ae = document.activeElement;
     if (!ae || !ae.id) return false;
-    return ae.id === 'wkSideInput' || ae.id === 'wkNewBody' || ae.id === 'wkDecComment';
+    return INPUT_IDS.indexOf(ae.id) >= 0;
   }
 
   function saveHomeCache(home) {
@@ -159,6 +164,7 @@
     state.records = null;
     state.graph = null;
     state.recordsLoadedAt = 0;
+    state.liveSeq = 0;
     try { sessionStorage.removeItem(HOME_CACHE_KEY); } catch (e) {}
   }
 
@@ -448,7 +454,11 @@
     var req = Promise.all([pHome, pOps, pRules]).then(function (res) {
       if (inflightAll === req) inflightAll = null;
       state.syncing = false;
-      state.home = res[0];
+      // 読込中に即時同期が先へ進んでいたら、古い一括読込の結果は捨てる
+      if (!(state.home && Number(res[0].stream_seq) < state.liveSeq)) {
+        state.home = res[0];
+        reapplyPending('');
+      }
       state.homeLoadedAt = Date.now();
       saveHomeCache(state.home);
       state.opsConnected = !!(res[1] && res[1].connected);
@@ -466,12 +476,8 @@
         state.selectedUnitId = reqs[0].unit_id;
       }
 
-      if (silent && isTypingInForm()) {
-        state.deferredRender = true;
-        updateSyncVisual();
-      } else {
-        render();
-      }
+      if (silent) { renderKeepingInput(); updateSyncVisual(); }
+      else render();
 
       if (state.selectedUnitId) {
         loadDetail(state.selectedUnitId, state.selectedReqId, {
@@ -507,6 +513,7 @@
     opts = opts || {};
     state.selectedUnitId = unitId;
     state.selectedReqId = reqId || '';
+    if (window.WorkBackend.isWorker) window.WorkLive.watch(unitId, reqId);
 
     var cached = state.detailCache[unitId];
     var fresh = cached && (Date.now() - cached.at) < DETAIL_FRESH_MS;
@@ -521,16 +528,16 @@
     }
 
     var seq = ++detailReqSeq;
+    var liveSeqAtStart = state.liveSeq;
     return window.api('wk_unit', { unit_id: unitId, request_id: reqId || '' }).then(function (d) {
+      if (state.liveSeq > liveSeqAtStart && state.detail && state.detail._live && state.detail.unit.id === unitId) return state.detail;
       state.detailCache[unitId] = { data: d, at: Date.now(), reqId: reqId || '' };
       if (seq !== detailReqSeq && state.selectedUnitId !== unitId) return d;
       state.detail = d;
       state.detailLoading = false;
-      if (opts.silent && isTypingInForm()) {
-        state.deferredRender = true;
-      } else {
-        render();
-      }
+      reapplyPending('');
+      if (opts.silent) renderKeepingInput();
+      else render();
       return d;
     }, function (err) {
       if (seq === detailReqSeq) state.detailLoading = false;
@@ -685,8 +692,7 @@
       '<span class="wk-req-time' + (r._received ? ' is-received' : '') + '">' + esc(timeTxt) + '</span>' +
       '</div>';
     h += '<div class="wk-req-body">' + esc(r.body) + '</div>';
-    var waiting = (r.status === '振り分け待ち') || r._optimistic || r._received;
-    h += '<div class="wk-req-meta">' + (waiting && r.status === '振り分け待ち' ? '<i class="wk-wait-dot"></i>' : '') +
+    h += '<div class="wk-req-meta">' + (isThinking(r) ? '<i class="wk-wait-dot"></i>' : '') +
       '担当: ' + esc(r.assignee || '—') + ' ・ 次: ' + esc(r.next_step || '—') + '</div>';
     return h + '</button>';
   }
@@ -895,6 +901,51 @@
     return h + '</div>';
   }
 
+  // ---------- 考え中表示（AIの番になっている依頼は、必ず「いま何を待っているか」と経過時間を出す） ----------
+  var THINKING = { '作業中': 1, '確認中': 1, '振り分け待ち': 1 };
+
+  function isThinking(r) {
+    var u = ((state.home && state.home.units) || []).filter(function (x) { return x.id === r.unit_id; })[0];
+    var gs = state.home && state.home.global_stop;
+    return !!THINKING[r.status] && !(gs && gs.active) && !(u && u.status === '停止');
+  }
+
+  function elapsedText(ms) {
+    var s = Math.max(0, Math.floor(ms / 1000));
+    if (s < 60) return s + '秒';
+    if (s < 3600) return Math.floor(s / 60) + '分' + (s < 600 ? (s % 60) + '秒' : '');
+    if (s < 86400) return Math.floor(s / 3600) + '時間' + Math.floor(s % 3600 / 60) + '分';
+    return Math.floor(s / 86400) + '日';
+  }
+
+  function thinkingState(r) {
+    if (r._optimistic) return { since: r.updated_at, text: '送信中', sub: '' };
+    var who = r.assignee || r.waiting_for || '担当AI';
+    var got = r.ai_received;
+    var ev = r.last_event;
+    // 本人の登録・承認以降にAIが残した最新の動きだけを「いまの様子」として出す
+    var note = ev && ev.actor === who ? ev.what : '';
+    if (window.WorkBackend.isWorker && !got) return { since: r.updated_at, text: who + 'へ受け渡し中', sub: '受領済み ✓（' + who + 'の受け取り待ち）' };
+    var doing = r.status === '振り分け待ち' ? 'が担当を考え中' : (r.status === '確認中' ? 'が内容を確認中' : 'が考え中');
+    return { since: got ? got.at : r.updated_at, text: who + doing, sub: note };
+  }
+
+  function thinkingHtml(req) {
+    var r = req && ((state.home && state.home.requests) || []).filter(function (x) { return x.id === req.id; })[0];
+    if (!r || !isThinking(r)) return '<div data-live="think"></div>';
+    var t = thinkingState(r);
+    return '<div data-live="think"><div class="wk-think" id="wkThinking" role="status" data-think-status="' + esc(r.status) + '">' +
+      '<span class="wk-think-dots" aria-hidden="true"><i></i><i></i><i></i></span>' +
+      '<div><b>' + esc(t.text) + '</b> <span class="muted small tabular" aria-hidden="true">経過 <span data-since="' + esc(t.since) + '">' + esc(elapsedText(Date.now() - Date.parse(t.since))) + '</span></span>' +
+      (t.sub ? '<div class="muted small">' + esc(t.sub) + '</div>' : '') + '</div></div></div>';
+  }
+
+  setInterval(function () {
+    document.querySelectorAll('[data-since]').forEach(function (el) {
+      el.textContent = elapsedText(Date.now() - Date.parse(el.dataset.since));
+    });
+  }, 1000);
+
   function buildCopyPrompt(detail, req) {
     var u = detail.unit;
     var lines = [
@@ -933,7 +984,7 @@
     var req = reqs.filter(function (r) { return r.id === state.selectedReqId; })[0] || reqs[0] || null;
     var fCol = FIELD_COLOR[u.field] || '#6e6e73';
 
-    h += '<div class="wk-det-head">' +
+    h += '<div class="wk-det-head" data-live="head">' +
       '<div class="wk-det-title-row">' +
         '<span class="wk-fchip" style="background:' + fCol + '">' + esc(u.field) + '</span>' +
         '<h3 class="wk-det-title">' + esc(u.name) + '</h3>' +
@@ -943,13 +994,13 @@
       '<div class="wk-det-sub">担当: ' + esc((u.assignees || []).join('・')) + (req ? (' ・ 依頼: ' + esc(req.id)) : '') + '</div>' +
     '</div>';
 
-    h += decisionBlockHtml(req, u);
+    h += '<div data-live="decision">' + decisionBlockHtml(req, u) + '</div>';
 
     if (req) {
       h += '<div class="wk-box"><div class="wk-box-title">依頼内容</div><div class="wk-pre">' + esc(req.body) + '</div></div>';
     }
 
-    h += '<div class="wk-box"><div class="wk-box-title">やり取り・出来事</div>';
+    h += '<div class="wk-box"><div class="wk-box-title">やり取り・出来事</div><div data-live="chat">';
     if (!d.events || !d.events.length) {
       h += '<div class="muted small">まだやり取りはありません</div>';
     } else {
@@ -961,7 +1012,7 @@
         '</div>';
       }).join('') + '</div>';
     }
-    h += '</div>';
+    h += '</div>' + thinkingHtml(req) + '</div>';
 
     h += '<div class="wk-box"><div class="wk-box-title">この単位へ指示を送る</div>' +
       '<textarea id="wkSideInput" rows="2" placeholder="' + esc(u.name) + 'への指示を入力…"></textarea>' +
@@ -981,8 +1032,10 @@
     h += '</div>';
 
     var pUrl = safeUrl(d.progress_url);
-    h += '<div class="wk-box"><div class="wk-box-title">進捗ファイル（Drive正本）</div>';
-    if (pUrl) {
+    h += '<div class="wk-box"><div class="wk-box-title">' + (window.WorkBackend.isWorker ? '進捗（台帳から自動生成）' : '進捗ファイル（Drive正本）') + '</div>';
+    if (window.WorkBackend.isWorker) {
+      // 進捗本文は下の折りたたみに出す（Drive は使わない）
+    } else if (pUrl) {
       h += '<a class="wk-link" href="' + esc(pUrl) + '" target="_blank" rel="noopener noreferrer">AI管理/作業層/進捗/' + esc(u.id) + '.md を開く ↗</a>';
     } else {
       h += '<div class="muted small">進捗ファイルURL未生成</div>';
@@ -1235,28 +1288,83 @@
           (it.sub ? '<div class="muted small">' + esc(it.sub) + '</div>' : '') + '</li>';
       }).join('') + '</ul>') : '<div class="muted small">該当する履歴はありません</div>';
     }
-    h += '</section></div>';
+    h += '</section>' + timingsHtml() + '</div>';
     return h;
   }
 
   // ---------- 全体描画（スクロール位置維持）＆イベント結線 ----------
+  // ボタンを押している最中に裏の更新で描き直すと、押した先が消えて操作が無効になる。指を離すまで待つ
+  var pressing = false, renderAfterPress = false;
+  document.addEventListener('pointerdown', function () { pressing = true; }, true);
+  function released() {
+    setTimeout(function () {
+      pressing = false;
+      if (renderAfterPress) { renderAfterPress = false; renderKeepingInput(); }
+    }, 0);
+  }
+  document.addEventListener('pointerup', released, true);
+  document.addEventListener('pointercancel', released, true);
+
+  // 書きかけの文章は、描画し直しても消さない（同じ単位・同じ承認カードの欄だけ戻す）
+  function draftContext(id) {
+    if (id === 'wkSideInput') return state.selectedUnitId;
+    if (id === 'wkDecComment') { var b = document.querySelector('#wkDecisionBox [data-gate-id]'); return b ? b.dataset.gateId : ''; }
+    if (id === 'wkAssignSel') return $('wkAssignBtn') ? $('wkAssignBtn').dataset.rid : '';
+    return '';
+  }
+  function captureDrafts() {
+    return INPUT_IDS.filter(function (id) { return $(id) && $(id).value; }).map(function (id) {
+      var el = $(id);
+      return { id: id, ctx: el.dataset.ctx || '', value: el.value };
+    });
+  }
+  function restoreDrafts(drafts) {
+    INPUT_IDS.forEach(function (id) { if ($(id)) $(id).dataset.ctx = draftContext(id); });
+    drafts.forEach(function (d) { var el = $(d.id); if (el && (el.dataset.ctx || '') === d.ctx) el.value = d.value; });
+  }
+
+  // 裏からの更新用。入力中の欄だけ残し、それ以外の場所はその場で最新にする
+  var LIVE_REGIONS = ['.wk-topbar', '.wk-nav-top', '.wk-nav-bottom', '#wkLeftPane', '[data-live="head"]', '[data-live="decision"]', '[data-live="chat"]', '[data-live="think"]'];
+  function renderKeepingInput() {
+    var root = $('workPage');
+    if (!root) return;
+    if (pressing) { renderAfterPress = true; return; }
+    if (!isTypingInForm()) { render(); return; }
+    var next = document.createElement('div');
+    next.innerHTML = pageHtml();
+    LIVE_REGIONS.forEach(function (sel) {
+      var a = root.querySelector(sel), b = next.querySelector(sel);
+      if (!a || !b || a.contains(document.activeElement)) return;
+      var top = a.scrollTop;
+      a.replaceWith(b);
+      if (top) b.scrollTop = top;
+    });
+    state.deferredRender = true; // 残りは入力欄から離れたときに描き直す
+    bindEvents(root);
+  }
+
   function render() {
     var root = $('workPage');
     if (!root) return;
+    var drafts = captureDrafts();
     var leftScroll = $('wkLeftPane') ? $('wkLeftPane').scrollTop : 0;
     var rightScroll = $('wkRightPane') ? $('wkRightPane').scrollTop : 0;
 
+    root.innerHTML = pageHtml();
+    restoreDrafts(drafts);
+    if ($('wkLeftPane') && leftScroll) $('wkLeftPane').scrollTop = leftScroll;
+    if ($('wkRightPane') && rightScroll) $('wkRightPane').scrollTop = rightScroll;
+    state.deferredRender = false;
+    bindEvents(root);
+  }
+
+  function pageHtml() {
     var bodyHtml = '';
     if (state.tab === 'home') bodyHtml = homeViewHtml();
     else if (state.tab === 'groups') bodyHtml = groupsViewHtml();
     else if (state.tab === 'approvals') bodyHtml = approvalsViewHtml();
     else if (state.tab === 'records') bodyHtml = recordsViewHtml();
-
-    root.innerHTML = topBarHtml() + navHtml('wk-nav-top') + '<div class="wk-body">' + bodyHtml + '</div>' + navHtml('wk-nav-bottom');
-    if ($('wkLeftPane') && leftScroll) $('wkLeftPane').scrollTop = leftScroll;
-    if ($('wkRightPane') && rightScroll) $('wkRightPane').scrollTop = rightScroll;
-    state.deferredRender = false;
-    bindEvents(root);
+    return topBarHtml() + navHtml('wk-nav-top') + '<div class="wk-body">' + bodyHtml + '</div>' + navHtml('wk-nav-bottom');
   }
 
   // ---------- 楽観的更新パッチ群（操作直後に画面へ即時反映し、失敗時は自動ロールバック） ----------
@@ -1292,11 +1400,10 @@
     }
   }
 
-  function optimisticSubmit(unitId, body) {
-    if (!state.home) return;
+  function optimisticSubmit(unitId, body, tmpId) {
+    if (!state.home || (state.home.requests || []).some(function (r) { return r.id === tmpId; })) return;
     var u = (state.home.units || []).filter(function (x) { return x && x.id === unitId; })[0];
     var solo = u && (u.assignees || []).length === 1;
-    var tmpId = 'tmp_' + Date.now();
     var now = nowIsoLocal();
     var reqObj = {
       id: tmpId,
@@ -1312,15 +1419,72 @@
       gates: [],
       _optimistic: true
     };
+    var firstTime = !submitted[tmpId]; // 差分到着後の再適用では、本人が選び直した表示先を奪わない
+    submitted[tmpId] = true;
     state.home.requests = [reqObj].concat(state.home.requests || []);
-    state.composerOpen = false;
-    state.selectedUnitId = unitId;
-    state.selectedReqId = tmpId;
+    if (firstTime) {
+      state.composerOpen = false;
+      state.selectedUnitId = unitId;
+      state.selectedReqId = tmpId;
+      // まだ開いていない単位へ送ったときも、手元の情報だけで詳細と考え中表示をすぐ出す
+      if (u && !(state.detail && state.detail.unit && state.detail.unit.id === unitId)) {
+        var c = state.detailCache[unitId];
+        state.detail = (c && c.data) || { unit: cloneJson(u), requests: [], events: [], memories: [], progress_url: '', progress_md: '' };
+        state.detailLoading = false;
+      }
+    }
     if (state.detail && state.detail.unit && state.detail.unit.id === unitId) {
       state.detail.requests = [reqObj].concat(state.detail.requests || []);
       state.detail.events = (state.detail.events || []).concat([{ at: now, actor: '本人', what: '依頼登録: ' + body }]);
       state.detailCache[unitId] = { data: state.detail, at: Date.now(), reqId: tmpId };
     }
+  }
+
+  var submitted = {};
+
+  /** 仮表示の依頼を、サーバーが確定した依頼へ置き換える（応答と即時同期のどちらが先に届いてもよい） */
+  function confirmSubmit(tmpId, real) {
+    var wasSelected = state.selectedReqId === tmpId;
+    if (wasSelected) state.selectedReqId = real.id;
+    [state.home, state.detail].forEach(function (box) {
+      if (!box || !box.requests) return;
+      var tmp = box.requests.filter(function (r) { return r.id === tmpId; })[0];
+      if (!tmp) return;
+      if (box.requests.some(function (r) { return r.id === real.id; })) {
+        box.requests = box.requests.filter(function (r) { return r !== tmp; });
+        return;
+      }
+      Object.keys(real).forEach(function (k) { if (real[k] != null && real[k] !== '') tmp[k] = real[k]; });
+      tmp._optimistic = false;
+    });
+    ((state.home && state.home.requests) || []).forEach(function (r) { if (r.id === real.id) r._received = true; });
+    if (wasSelected && window.WorkBackend.isWorker) loadDetail(real.unit_id, real.id, { force: true, silent: true });
+  }
+
+  /** 送信の共通処理（新しい依頼・単位への指示） */
+  function sendRequest(unitId, body, okMsg, inputId) {
+    var tmpId = 'tmp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+    if ($(inputId)) $(inputId).value = '';
+    runAction(
+      function (commandId) { return window.api('wk_submit', { unit_id: unitId, body: body }, { commandId: commandId }); },
+      okMsg,
+      function (res) {
+        if (res && res.request) confirmSubmit(tmpId, res.request);
+        if (!window.WorkBackend.isWorker && window.WorkEvents && WorkEvents.burst) WorkEvents.burst();
+      },
+      function () { optimisticSubmit(unitId, body, tmpId); },
+      {
+        tmpId: tmpId,
+        kind: '送信→受領',
+        // 失敗したら書いた文章を入力欄へ戻す
+        onFail: function () {
+          if (inputId === 'wkNewBody') state.composerOpen = true;
+          render();
+          if (inputId === 'wkNewBody' && $('wkNewUnit')) $('wkNewUnit').value = unitId;
+          if ($(inputId) && !$(inputId).value && (inputId === 'wkNewBody' || state.selectedUnitId === unitId)) $(inputId).value = body;
+        }
+      }
+    );
   }
 
   function optimisticDecide(aid, decision) {
@@ -1466,7 +1630,39 @@
     }, 1500);
   }
 
-  function runAction(fn, okMsg, after, optimisticFn) {
+  // 直列の送信待ちの間に届いた差分へ、まだ確定していない操作の仮表示を重ね直す（confirmedId は確定済みなので除く）
+  function reapplyPending(confirmedId) {
+    var jobs = (state.inflightJob ? [state.inflightJob] : []).concat(state.actionQueue);
+    jobs.forEach(function (j) {
+      if (j.commandId === confirmedId) j.confirmed = true;
+      if (!j.confirmed && j.optimisticFn) { try { j.optimisticFn(); } catch (e) {} }
+    });
+  }
+
+  // ---------- 反応時間の実測（この端末だけに保存。移行前後の比較用。本文は記録しない） ----------
+  var TIMING_KEY = 'worklayer_timings';
+  function readTimings() {
+    try { return JSON.parse(localStorage.getItem(TIMING_KEY) || '[]'); } catch (e) { return []; }
+  }
+  function noteTiming(kind, ms) {
+    try {
+      localStorage.setItem(TIMING_KEY, JSON.stringify(readTimings().concat([[window.WorkBackend.name, kind, Math.round(ms)]]).slice(-300)));
+    } catch (e) {}
+  }
+  function timingsHtml() {
+    var g = {};
+    readTimings().forEach(function (t) { var k = t[1] + '|' + t[0]; (g[k] = g[k] || []).push(t[2]); });
+    var keys = Object.keys(g).sort();
+    if (!keys.length) return '';
+    return '<section class="wk-card"><h3 class="wk-card-h">反応時間の実測（この端末）</h3>' +
+      '<table class="wk-table" id="wkTimings"><thead><tr><th>操作</th><th>接続先</th><th>回数</th><th>中央値</th><th>最大</th></tr></thead><tbody>' +
+      keys.map(function (k) {
+        var p = k.split('|'), v = g[k].slice().sort(function (a, b) { return a - b; });
+        return '<tr><td>' + esc(p[0]) + '</td><td>' + (p[1] === 'worker' ? 'Cloudflare' : 'GAS') + '</td><td>' + v.length + '</td><td><b>' + v[Math.floor((v.length - 1) / 2)] + 'ms</b></td><td>' + v[v.length - 1] + 'ms</td></tr>';
+      }).join('') + '</tbody></table><div class="muted small" style="margin-top:6px">ボタンを押してから、サーバーで確定した返事が画面に届くまでの時間です。</div></section>';
+  }
+
+  function runAction(fn, okMsg, after, optimisticFn, extra) {
     var snapshot = optimisticFn ? {
       home: cloneJson(state.home),
       detail: cloneJson(state.detail),
@@ -1486,7 +1682,13 @@
       fn: fn,
       okMsg: okMsg,
       after: after,
-      snapshot: snapshot
+      snapshot: snapshot,
+      optimisticFn: optimisticFn,
+      commandId: window.newCommandId(),
+      startedAt: performance.now(),
+      kind: (extra && extra.kind) || '',
+      tmpId: (extra && extra.tmpId) || '',
+      onFail: (extra && extra.onFail) || null
     });
     drainActionQueue();
   }
@@ -1495,41 +1697,49 @@
     if (state.actionRunning || !state.actionQueue.length) return;
     var job = state.actionQueue.shift();
     state.actionRunning = true;
+    state.inflightJob = job;
     state.syncing = true;
     updateSyncVisual();
 
-    job.fn().then(function (res) {
+    function failed(message) {
+      if (job.snapshot) rollbackSnapshot(job.snapshot);
+      setNotice(message || '処理に失敗しました', 'error');
+      state.syncing = state.actionQueue.length > 0;
+      if (job.onFail) job.onFail();
+      else render();
+      // 控えに戻すと、その間に届いた差分も巻き戻るので正本を読み直す
+      if (window.WorkBackend.isWorker) { state.liveSeq = 0; loadAll(true, { silent: true }); }
+      if (state.actionQueue.length) drainActionQueue();
+    }
+
+    job.fn(job.commandId).then(function (res) {
       state.actionRunning = false;
-      if (res && res.ok === false) {
-        if (job.snapshot) rollbackSnapshot(job.snapshot);
-        setNotice(res.error || '処理に失敗しました', 'error');
-        state.syncing = state.actionQueue.length > 0;
-        render();
-        if (state.actionQueue.length) drainActionQueue();
-        return;
-      }
+      state.inflightJob = null;
+      if (res && res.ok === false) { failed(res.error); return; }
+      if (job.kind) noteTiming(job.kind, performance.now() - job.startedAt);
       if (job.after) job.after(res);
       setNotice(job.okMsg, 'ok');
       if (job.after) render();
       if (state.actionQueue.length) {
         drainActionQueue();
+      } else if (window.WorkBackend.isWorker && window.WorkLive.isLive()) {
+        // 確定した状態は即時同期で届いているので読み直さない
+        state.syncing = false;
+        updateSyncVisual();
       } else {
         // キューが空になった時点で1回だけ静かにサーバー正本と照合（不要な連続再読み込みを削減）
         scheduleReconcile();
       }
     }, function (err) {
       state.actionRunning = false;
+      state.inflightJob = null;
       if (err && err.auth && window.App) {
         state.actionQueue = [];
         state.syncing = false;
         App.showLogin('ログインの期限が切れました。もう一度ログインしてください。');
         return;
       }
-      if (job.snapshot) rollbackSnapshot(job.snapshot);
-      setNotice((err && err.message) || '処理に失敗しました', 'error');
-      state.syncing = state.actionQueue.length > 0;
-      render();
-      if (state.actionQueue.length) drainActionQueue();
+      failed(err && err.message);
     });
   }
 
@@ -1571,7 +1781,7 @@
     if ($('wkGlobalStopBtn')) $('wkGlobalStopBtn').onclick = function () {
       if (!window.confirm('作業層の受け渡しを全体停止しますか？（課題同期などのタイマーは継続します）')) return;
       runAction(
-        function () { return window.api('wk_stop', { scope: 'global', reason: '画面から全体停止' }); },
+        function (cid) { return window.api('wk_stop', { scope: 'global', reason: '画面から全体停止' }, { commandId: cid }); },
         '作業層を全体停止しました',
         null,
         function () { optimisticGlobalStop(true, '画面から全体停止'); }
@@ -1579,7 +1789,7 @@
     };
     var resumeFn = function () {
       runAction(
-        function () { return window.api('wk_resume', { scope: 'global' }); },
+        function (cid) { return window.api('wk_resume', { scope: 'global' }, { commandId: cid }); },
         '全体停止を再開しました',
         null,
         function () { optimisticGlobalStop(false); }
@@ -1607,30 +1817,7 @@
           return;
         }
       }
-      var t0 = Date.now();
-      runAction(
-        function () { return window.api('wk_submit', { unit_id: unitId, body: body }); },
-        '依頼を登録しました',
-        function (res) {
-          state.composerOpen = false;
-          if (res && res.request) {
-            var tmp = (state.home && state.home.requests || []).filter(function (r) { return r._optimistic && r.body === body && r.unit_id === unitId; })[0];
-            if (tmp) {
-              tmp.id = res.request.id;
-              tmp._optimistic = false;
-              tmp._received = true;
-              tmp._receivedMs = Date.now() - t0;
-              if (res.request.status) tmp.status = res.request.status;
-              if (res.request.assignee) tmp.assignee = res.request.assignee;
-              if (res.request.next_step) tmp.next_step = res.request.next_step;
-            }
-            state.selectedUnitId = res.request.unit_id;
-            state.selectedReqId = res.request.id;
-          }
-          if (window.WorkEvents && WorkEvents.burst) WorkEvents.burst();
-        },
-        function () { optimisticSubmit(unitId, body); }
-      );
+      sendRequest(unitId, body, '依頼を登録しました', 'wkNewBody');
     };
 
     root.querySelectorAll('.wk-grp-toggle').forEach(function (b) {
@@ -1667,21 +1854,14 @@
       var uid = $('wkSideSend').dataset.uid;
       var body = ($('wkSideInput') && $('wkSideInput').value || '').trim();
       if (!body) { setNotice('指示内容を入力してください', 'error'); render(); return; }
-      runAction(
-        function () { return window.api('wk_submit', { unit_id: uid, body: body }); },
-        '指示を送信しました',
-        function (res) {
-          if (res && res.request) state.selectedReqId = res.request.id;
-        },
-        function () { optimisticSubmit(uid, body); }
-      );
+      sendRequest(uid, body, '指示を送信しました', 'wkSideInput');
     };
 
     if ($('wkAssignBtn')) $('wkAssignBtn').onclick = function () {
       var rid = $('wkAssignBtn').dataset.rid;
       var asg = $('wkAssignSel') ? $('wkAssignSel').value : '';
       runAction(
-        function () { return window.api('wk_assign', { request_id: rid, assignee: asg }); },
+        function (cid) { return window.api('wk_assign', { request_id: rid, assignee: asg }, { commandId: cid }); },
         asg + ' へ振り分けました',
         null,
         function () { optimisticAssignOrReopen(rid, asg, false); }
@@ -1692,7 +1872,7 @@
       var uid = $('wkUnitStopBtn').dataset.uid;
       if (!window.confirm('この単位を停止しますか？')) return;
       runAction(
-        function () { return window.api('wk_stop', { scope: 'unit', unit_id: uid, reason: '画面から手動停止' }); },
+        function (cid) { return window.api('wk_stop', { scope: 'unit', unit_id: uid, reason: '画面から手動停止' }, { commandId: cid }); },
         '単位を停止しました',
         null,
         function () { optimisticUnitStop(uid, true, '画面から手動停止'); }
@@ -1701,7 +1881,7 @@
     if ($('wkUnitResumeBtn')) $('wkUnitResumeBtn').onclick = function () {
       var uid = $('wkUnitResumeBtn').dataset.uid;
       runAction(
-        function () { return window.api('wk_resume', { scope: 'unit', unit_id: uid }); },
+        function (cid) { return window.api('wk_resume', { scope: 'unit', unit_id: uid }, { commandId: cid }); },
         '単位を再開しました',
         null,
         function () { optimisticUnitStop(uid, false); }
@@ -1714,10 +1894,11 @@
         var comment = ($('wkDecComment') && $('wkDecComment').value || '').trim();
         var lbl = dec === 'approve' ? '承認しました' : (dec === 'revise' ? '修正依頼を送りました' : '却下しました');
         runAction(
-          function () { return window.api('wk_decide', { approval_id: aid, decision: dec, hash: hash, comment: comment }); },
+          function (cid) { return window.api('wk_decide', { approval_id: aid, decision: dec, hash: hash, comment: comment }, { commandId: cid }); },
           lbl,
           null,
-          function () { optimisticDecide(aid, dec); }
+          function () { optimisticDecide(aid, dec); },
+          { kind: '判断→確定' }
         );
       };
     });
@@ -1726,7 +1907,7 @@
       var b = $('wkDoneBtn');
       var aid = b.dataset.aid, rid = b.dataset.rid, hash = b.dataset.hash || '';
       runAction(
-        function () { return window.api('wk_done', { approval_id: aid, request_id: rid, hash: hash }); },
+        function (cid) { return window.api('wk_done', { approval_id: aid, request_id: rid, hash: hash }, { commandId: cid }); },
         '実行済みとして完了しました',
         null,
         function () { optimisticDone(aid, rid); }
@@ -1736,7 +1917,7 @@
       var b = $('wkOwnerConfirmDoneBtn');
       var rid = b.dataset.rid;
       runAction(
-        function () { return window.api('wk_done', { request_id: rid }); },
+        function (cid) { return window.api('wk_done', { request_id: rid }, { commandId: cid }); },
         '確認済みとして完了しました',
         null,
         function () { optimisticDone('', rid); }
@@ -1746,7 +1927,7 @@
       btn.onclick = function () {
         var aid = btn.dataset.doneAid, rid = btn.dataset.doneRid, hash = btn.dataset.doneHash || '';
         runAction(
-          function () { return window.api('wk_done', { approval_id: aid, request_id: rid, hash: hash }); },
+          function (cid) { return window.api('wk_done', { approval_id: aid, request_id: rid, hash: hash }, { commandId: cid }); },
           '実行済みとして完了しました',
           null,
           function () { optimisticDone(aid, rid); }
@@ -1758,7 +1939,7 @@
       btn.onclick = function () {
         var rid = btn.dataset.reopenRid;
         runAction(
-          function () { return window.api('wk_assign', { request_id: rid, reopen: true, reopen_expired: true }); },
+          function (cid) { return window.api('wk_assign', { request_id: rid, reopen: true, reopen_expired: true }, { commandId: cid }); },
           '依頼を再作業へ戻しました',
           null,
           function () { optimisticAssignOrReopen(rid, '', true); }
@@ -1779,12 +1960,13 @@
     });
 
     // 入力欄からフォーカスが外れたら、保留中の裏更新描画を反映
-    ['wkSideInput', 'wkNewBody', 'wkDecComment'].forEach(function (id) {
+    INPUT_IDS.forEach(function (id) {
       var el = $(id);
       if (el) {
-        el.addEventListener('blur', function () {
-          if (state.deferredRender) render();
-        });
+        el.onblur = function () {
+          // 送信ボタンを押した場合は、押した先の処理が終わってから描き直す（ボタンが消えて押せなくなるのを防ぐ）
+          if (state.deferredRender) setTimeout(function () { if (state.deferredRender && !isTypingInForm()) render(); }, 250);
+        };
       }
     });
 
@@ -1804,6 +1986,71 @@
     if ($('wkCopyOnly')) $('wkCopyOnly').onclick = function () { copyText(''); };
     if ($('wkCopyGemini')) $('wkCopyGemini').onclick = function () { copyText('https://gemini.google.com/app'); };
     if ($('wkCopyClaude')) $('wkCopyClaude').onclick = function () { copyText('https://claude.ai/new'); };
+  }
+
+  // ---------- Cloudflare版の即時同期: サーバーで確定した差分をそのまま画面へ反映する ----------
+  function onLive(m) {
+    if (m.type !== 'snapshot' && m.type !== 'patch') return;
+    if (m.type === 'patch' && !state.home) return; // 直後に全体像が届く
+    if (m.type === 'snapshot') {
+      state.home = m.home;
+      state.detailCache = {};
+      state.recordsLoadedAt = 0;
+    } else {
+      if (m.seq < state.liveSeq) return;
+      applyPatch(m);
+    }
+    state.liveSeq = m.seq;
+    state.homeLoadedAt = Date.now();
+
+    var job = state.inflightJob;
+    if (job && m.command_id === job.commandId && job.tmpId) {
+      var born = m.events.filter(function (e) { return e.type === 'request.state' && !e.data.from; })[0];
+      var made = born && m.home.requests.filter(function (r) { return r.id === born.request_id; })[0];
+      if (made) confirmSubmit(job.tmpId, made);
+    }
+    if (m.detail && m.detail.unit.id === state.selectedUnitId) {
+      m.detail._live = true;
+      state.detail = m.detail;
+      state.detailLoading = false;
+      state.detailCache[state.selectedUnitId] = { data: m.detail, at: Date.now(), reqId: state.selectedReqId };
+    }
+    reapplyPending(m.command_id || '');
+    saveHomeCache(state.home);
+    renderKeepingInput();
+
+    if (m.type === 'snapshot') {
+      if (!state.selectedUnitId && !isMobile() && m.home.requests.length) {
+        state.selectedReqId = m.home.requests[0].id;
+        state.selectedUnitId = m.home.requests[0].unit_id;
+      }
+      if (state.selectedUnitId) loadDetail(state.selectedUnitId, state.selectedReqId, { force: true, silent: true });
+    }
+    if (state.tab === 'records') {
+      clearTimeout(state.recordsTimer);
+      state.recordsTimer = setTimeout(function () { loadRecordsAndGraph(true, { silent: true }); }, 300);
+    }
+  }
+
+  function applyPatch(m) {
+    var h = state.home, d = m.home;
+    ['checked_at', 'stream_seq', 'global_stop', 'pending_approvals_count', 'pending_gates', 'approved_waiting_done'].forEach(function (k) { h[k] = d[k]; });
+    function merge(list, changed, removed) {
+      var by = {};
+      changed.forEach(function (x) { by[x.id] = x; });
+      var out = (list || []).filter(function (x) { return (removed || []).indexOf(x.id) < 0; }).map(function (x) {
+        var n = by[x.id];
+        if (!n) return x;
+        delete by[x.id];
+        return n;
+      });
+      return changed.filter(function (x) { return by[x.id]; }).concat(out);
+    }
+    h.requests = merge(h.requests, d.requests, d.removed_requests);
+    h.units = merge(h.units, d.units);
+    if (m.touched_units.indexOf('ALL') >= 0) state.detailCache = {};
+    else m.touched_units.forEach(function (id) { delete state.detailCache[id]; });
+    state.recordsLoadedAt = 0;
   }
 
   function onRelayEvent() {
@@ -1834,6 +2081,7 @@
     },
     clearCache: clearCache,
     onRelayEvent: onRelayEvent,
+    onLive: onLive,
     _computeMachineSummary: computeMachineSummary,
     _setRuleUndoMs: function (ms) { ruleUndoMs = Math.max(0, Number(ms) || 0); }
   };

@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://accounts.google.com/gsi/ https://*.workers.dev; img-src 'self' data: blob:; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://accounts.google.com/gsi/ https://*.workers.dev wss://*.workers.dev; img-src 'self' data: blob:; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="複数AIへの指示・状態・承認・記憶共有を一つの画面で扱う作業層アプリ">
   <meta name="theme-color" content="#f2f2f7">
@@ -13,15 +13,16 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/app.css?v=3">
+  <link rel="stylesheet" href="css/app.css?v=4">
   <script src="https://accounts.google.com/gsi/client" async></script>
-  <script src="config.js?v=3"></script>
-  <script src="js/api.js?v=3"></script>
-  <script src="js/events.js?v=3"></script>
-  <script src="js/auth.js?v=3"></script>
-  <script src="js/ops.js?v=3"></script>
-  <script src="js/work.js?v=3"></script>
-  <script src="js/app.js?v=3" defer></script>
+  <script src="config.js?v=4"></script>
+  <script src="js/api.js?v=4"></script>
+  <script src="js/events.js?v=4"></script>
+  <script src="js/live.js?v=4"></script>
+  <script src="js/auth.js?v=4"></script>
+  <script src="js/ops.js?v=4"></script>
+  <script src="js/work.js?v=4"></script>
+  <script src="js/app.js?v=4" defer></script>
 </head>
 <body>
 <header class="wl-header">

@@ -1,6 +1,6 @@
 # 作業層（Work Layer）
 
-複数AIへの指示・状態・承認・記憶共有を1画面で扱う独立 PWA ＋ Google Apps Script API（「作業層API」）です。  
+複数AIへの指示・状態・承認・記憶共有を1画面で扱う独立 PWA ＋ API です。API は従来の Google Apps Script 版と、移行先の Cloudflare 版（Workers ＋ Durable Object）があり、`config.js` の `BACKEND` で切り替えます（既定は `'gas'`）。移行・照合・切り戻しは `docs/Cloudflare移行手順.md`。  
 管理ダッシュボード（旧: 一括管理）から責務を分離し、作業の追跡・承認ゲート・安全停止・共有記憶に特化しています。
 
 ---
@@ -28,13 +28,14 @@
 | `css/app.css` | レスポンシブCSS（390px / 1280px 横はみ出しゼロ） |
 | `js/api.js` | 作業層API POSTクライアント・セッション鍵管理 |
 | `js/auth.js` | Google Identity Services ログイン／ログアウト |
+| `js/live.js` | Cloudflare版接続時の即時同期（WebSocket・自動再接続） |
 | `js/ops.js` | 機械層稼働判定（`ops_view` 互換：2倍以内=動作中、2〜4倍=遅れ、4倍超=停止、実績30分超古=不明） |
 | `js/work.js` | 作業層UI本体（5画面・承認箱・2D記憶グラフ・XSS無害化） |
 | `js/app.js` | 画面起動・ログイン切替・Service Worker登録 |
 | `icons/` | PWAアイコン（192px / 512px / Apple Touch Icon） |
 
 ### バックエンド（`gas/` — 新規 Apps Script プロジェクト「作業層API」）
-1ファイルにまとめず、役割ごとに 9 ファイルへ分割しています。
+1ファイルにまとめず、役割ごとに 10 ファイルへ分割しています。
 
 | ファイル | 役割 |
 |---|---|
@@ -47,9 +48,22 @@
 | `gas/依頼.js` | 画面読込（`wk_home`/`wk_unit`/`wk_records`）、指示入口（`wk_submit`・ソロ直行／複数ムニン振り分け）、代わり振り分け・復帰（`wk_assign`）、停止・再開（`wk_stop`/`wk_resume`）、AI受け箱（`wk_next`・2回開始停止）・報告（`wk_report`・原子記憶検証）・検証（`wk_verify`・3回不合格停止）・振り分け（`wk_route`）・会議欠損停止（`wk_missing`） |
 | `gas/連携.js` | 管理API（旧: 一括管理API）との最小連携（`wk_bridge_ops`・`wk_bridge_rules`・`wk_bridge_rule_decide`・本人専用・未設定時は安全に未連携動作）、連携鍵の発行・ローテーション・失効ヘルパ（`wkSetupBridgeKey` / `wkRotateBridgeKey` / `wkRevokeBridgeKey`） |
 | `gas/API.js` | Webアプリ入口（`doGet` / `doPost`）。JSON・`params` 型検証、ログイン／AI鍵入口／本人セッション検証・アクション振り分け |
+| `gas/移行.js` | Cloudflare版への台帳移行・件数照合・書き戻し・GAS側の書込凍結（本人がエディタから実行） |
+
+### バックエンド（`worker/` — Cloudflare版「work-layer-api」）
+業務ルールは `gas/` を正本とし、`build.mjs` がそのまま取り込みます。`gas/` を直したら両方へ反映してください。
+
+| ファイル | 役割 |
+|---|---|
+| `worker/build.mjs` / `worker/rules/差し替え.js` | `gas/` の取り込みと、保存・ロック・応答形式だけの差し替え |
+| `worker/src/index.js` | 入口（API・WebSocket・移行用・許可画面の検査） |
+| `worker/src/ledger.js` | Durable Object（確定→配信→通知→予約起動） |
+| `worker/src/engine.js` / `store.js` | 1操作＝1トランザクション、受領記録（再送の二重実行防止）、差分の生成／SQLite保存 |
+| `worker/tools/受信待ち.mjs` | AI側の常駐受信の見本 |
 
 ### ドキュメント・試験
 - `docs/管理API連携とセットアップ手順.md`: 新規GASセットアップ、管理API側への最小連携追記、テストデプロイ条件、1手順ロールバック手順
+- `docs/Cloudflare移行手順.md`: 移行・件数照合・切り替え・切り戻し・速さの比較・未確認事項
 - `tests/version_test.js`: 版番号4ファイル整合チェック
 - `tests/work_layer_test.js`: API・防御・連携・認証の自動試験（全件架空データ）
 - `tests/work_layer_e2e_test.js`: 実 Chrome CDP による E2E 試験（390px / 1280px・全画面・実クリック操作・XSS遮断）
@@ -62,6 +76,17 @@
 node tests/version_test.js
 node tests/work_layer_test.js
 node tests/work_layer_e2e_test.js
+node tests/work_layer_ui_v2_e2e_test.js
+node tests/work_layer_speed_group_e2e_test.js
+```
+
+Cloudflare版（Node 22.13以降。先に `cd worker && npm ci`）：
+
+```bash
+WK_BACKEND=worker node tests/work_layer_test.js   # GAS版と同じ試験をCloudflare版へ
+node tests/worker_engine_test.js                  # 受領・差分・移行・照合・書き戻し
+node tests/worker_e2e_test.js                     # 実行環境workerd＋実Chrome
+node tests/bench_compare.js                       # 移行前後の速さの比較（数分）
 ```
 
 ## セキュリティ・プライバシー原則
