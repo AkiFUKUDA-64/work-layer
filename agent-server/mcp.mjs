@@ -16,10 +16,11 @@ const TOOLS = {
   },
   work_report: { description: '成果をフギンの検証へ提出する。検証を求められたときだけ使う。', inputSchema: { type: 'object', required: ['result'], properties: { result: str('成果の要約') } } },
   work_verify: { description: '検証結果を記録する。', inputSchema: { type: 'object', required: ['pass', 'reason'], properties: { pass: { type: 'boolean' }, reason: str('根拠'), needs_owner: { type: 'boolean', description: '本人の確認が必要なら true' } } } },
+  work_route: { description: '担当AIを決めて記録する。', inputSchema: { type: 'object', required: ['assignee'], properties: { assignee: str('担当AIの名前'), code: { type: 'boolean', description: 'コードを作る・直す依頼なら true。コード制作専用の担当を選ぶときは必須' }, next_step: str('次の一手') } } },
   work_recall: { description: '索引にある共有記憶の本文を開く。開いた記憶は「使った」として記録されるので、実際に使うものだけを開く。', inputSchema: { type: 'object', required: ['ids'], properties: { ids: { type: 'array', items: { type: 'string' }, maxItems: 10, description: '記憶id（例: M001）' } } } },
   work_remember: { description: '共有記憶の候補を1件出す。次の作業でも役立つ決まり・事実・教訓だけ。採否と書き込みはムニンが行う。個人情報・鍵は書かない。', inputSchema: { type: 'object', required: ['summary'], properties: { summary: str('1行の要約'), body: str('理由や条件などの詳細'), target_id: str('今ある記憶の書き直しを提案するなら、その記憶id') } } }
 };
-const FOR = { work: ['work_gate', 'work_report', 'work_recall', 'work_remember'], verify: ['work_verify', 'work_recall'] };
+const FOR = { work: ['work_gate', 'work_report', 'work_recall', 'work_remember'], verify: ['work_verify', 'work_recall'], route: ['work_route'] };
 
 export async function startMcp(call) {
   const sessions = new Map();

@@ -208,19 +208,45 @@
     mineWaiting.forEach(function (s) { kids.push(el('div', { cls: 'mine wait', text: s.text })); });
     if (r && r.chat && r.chat.state !== 'ask' && !writing.length) {
       if (running(r)) kids.push(el('div', { cls: 'think', id: 'think', text: seat(r.chat.ai).label + (r.status === '振り分け待ち' ? 'が担当を考え中' : 'が考え中') }));
-      else if (r.status === '作業中' || r.status === '確認中' || r.status === '振り分け待ち') kids.push(viaOf(r.assignee) === 'app' ? appCard(r) : el('div', { cls: 'note', text: waitReason(r) }));
+      else if (r.status === '作業中' || r.status === '確認中' || r.status === '振り分け待ち') kids.push(viaOf(r.assignee) === 'app' ? part('app' + r.id, r.assignee + lastText(r.id).length, function () { return appCard(r); }) : el('div', { cls: 'note', text: waitReason(r) }));
     } else if (!cur && mineWaiting.length) kids.push(el('div', { cls: 'think', text: '送信中' }));
     if (r && !r.chat && r.status !== '完了') kids.push(el('div', { cls: 'note', text: '以前の画面で作った依頼です。メッセージを送ると、ここから会話で続けられます。' }));
     place(box, kids);
     if (stick) sc.scrollTop = sc.scrollHeight;
   }
-  // Claude席: 本人のClaudeアプリが、作業層コネクタで受け取って答える。リンクは文面を入れるだけで、送信は本人が押す
+  // Claude席・Gemini席: 本人のアプリが答える。返答はコネクタで直接届くか、本人が貼り付ける。送信は本人が押す（アプリの自動操作はしない）
+  var APP = {
+    Claude: function (q) { return [['app', 'Claudeアプリで開く', 'claude://claude.ai/new?q=' + q], ['web', 'ブラウザで開く', 'https://claude.ai/new?q=' + q]]; },
+    Gemini: function () { return [['copy', '依頼をコピーしてGeminiを開く', 'https://gemini.google.com/app']]; }
+  };
+  function lastText(id) { return [...thread(id).msgs.values()].filter(function (m) { return m.kind === 'text'; }).sort(function (a, b) { return a.seq - b.seq; }); }
+  function askFor(r) { return '作業層コネクタの work_inbox で依頼 ' + r.id + ' を受け取り、答えを work_reply で返してください。'; }
+  function fullAsk(r) {
+    return askFor(r) + 'コネクタが使えないときは、次の会話の最後の発言への答えだけを、ここに書いてください。\n\n'
+      + lastText(r.id).map(function (m) { return '【' + (m.role === 'owner' ? '本人' : seat(m.who).label) + '】\n' + m.text; }).join('\n\n');
+  }
+  function copy(text, says) {
+    var done = function (ok) { says.textContent = ok ? 'コピーしました。アプリに貼り付けて送信してください。' : 'コピーできませんでした。下の「依頼の全文」を選んでコピーしてください。'; };
+    try { navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); }); } catch (e) { done(false); }
+  }
   function appCard(r) {
-    var q = encodeURIComponent('作業層コネクタの work_inbox で依頼 ' + r.id + ' を受け取り、答えを work_reply で返してください。');
-    return el('section', { cls: 'card', 'aria-label': 'Claudeアプリで答える' }, [
-      el('h4', { text: seat(r.assignee).label + 'は、Claudeアプリが答えます' }),
-      el('p', { text: '開いて送信すると、返答がこの会話に届きます。定期実行を設定していれば、待つだけでも届きます。' }),
-      el('div', { cls: 'acts' }, [el('a', { cls: 'btn primary', 'data-app': 'app', href: 'claude://claude.ai/new?q=' + q, text: 'Claudeアプリで開く' }), el('a', { cls: 'btn', 'data-app': 'web', href: 'https://claude.ai/new?q=' + q, target: '_blank', rel: 'noopener noreferrer', text: 'ブラウザで開く' })])
+    var ver = lastText(r.id).at(-1), key = 'paste' + r.id, name = r.assignee, text = fullAsk(r);
+    var says = el('p', { cls: 'says', role: 'status' });
+    var box = el('textarea', { rows: 4, 'data-paste': 'text', 'aria-label': name + 'の返答', placeholder: name + 'の返答をここに貼り付け' });
+    return el('section', { cls: 'card', 'aria-label': name + 'アプリで答える' }, [
+      el('h4', { text: seat(name).label + 'は、' + name + 'アプリが答えます' }),
+      el('p', { text: name === 'Gemini' ? '開いて貼り付け、送信すると、返答がこの会話に届きます。' : '開いて送信すると、返答がこの会話に届きます。' }),
+      el('div', { cls: 'acts' }, APP[name](encodeURIComponent(askFor(r))).map(function (b, i) {
+        return el('a', { cls: 'btn' + (i ? '' : ' primary'), 'data-app': b[0], href: b[2], target: b[0] === 'app' ? null : '_blank', rel: 'noopener noreferrer', text: b[1], onclick: b[0] === 'copy' ? function () { copy(text, says); } : function () {} });
+      })), says,
+      el('details', {}, [
+        el('summary', { text: '返答が届かないとき（コネクタを使わない）' }),
+        el('p', { text: '依頼の全文をアプリに貼り付け、返答をここに戻します。' }),
+        el('pre', { text: text }),
+        el('div', { cls: 'acts' }, [el('button', { type: 'button', cls: 'btn', 'data-app': 'full', text: '依頼の全文をコピー', onclick: function () { copy(text, says); } })]),
+        box,
+        el('div', { cls: 'acts' }, [el('button', { type: 'button', cls: 'btn', 'data-paste': 'send', text: 'この返答を載せる', onclick: function () { if (box.value.trim()) act(key, 'wk_chat_paste', { request_id: r.id, version: String(ver ? ver.seq : ''), text: box.value }); } })])
+      ])
     ]);
   }
   function waitReason(r) {

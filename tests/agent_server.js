@@ -6,22 +6,25 @@ const fakeAnthropic = require('./fakes/anthropic');
 const { HOST_KEY } = require('./worker_runtime');
 const ROOT = path.join(__dirname, '..');
 
-async function startAgents(apiUrl, { key = HOST_KEY, env = {}, api, agents = {} } = {}) {
+async function startAgents(apiUrl, { key = HOST_KEY, env = {}, api, agents = {}, login = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wk-agents-'));
   const ai = api || await fakeAnthropic();
-  const claude = { type: 'claude', pass_env: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'DISABLE_TELEMETRY', 'CLAUDE_CONFIG_DIR'] };
+  const claude = { type: 'claude', pass_env: ['ANTHROPIC_BASE_URL', 'DISABLE_TELEMETRY', 'CLAUDE_CONFIG_DIR'] };
   fs.writeFileSync(path.join(dir, 'agents.json'), JSON.stringify({
     api: apiUrl, folder: dir,
     agents: {
-      'フギン': claude, 'Claude': claude, 'Claude Code': claude, 'Antigravity': { type: 'acp', command: path.join(__dirname, 'fakes/agy'), args: ['acp'] }, 'Gemini': { type: 'acp', command: path.join(__dirname, 'fakes/gemini') , pass_env: ['FAKE_ACP_NAME'] },
+      'フギン': claude, 'Claude': claude, 'Claude Code': claude, 'Antigravity': { type: 'acp', command: path.join(__dirname, 'fakes/agy'), args: ['acp'] }, 'Gemini': { type: 'app' },
       'ムニン': { type: 'board' }, 'Grok': { type: 'acp', command: 'no-such-command' }, ...agents
     }
   }));
   fs.writeFileSync(path.join(dir, 'key'), key);
+  // プランのアカウントでログイン済みの状態（架空の札）
+  fs.mkdirSync(path.join(dir, '.claude'));
+  if (login) fs.writeFileSync(path.join(dir, '.claude/.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'fake-token', refreshToken: 'fake-refresh', expiresAt: Date.now() + 86400000, scopes: ['user:inference', 'user:profile'], subscriptionType: 'max' } }));
   let log = '', proc;
   const start = () => {
     proc = spawn(process.execPath, [path.join(ROOT, 'agent-server/server.mjs'), '--config', path.join(dir, 'agents.json'), '--key', path.join(dir, 'key')], {
-      env: { PATH: process.env.PATH, HOME: dir, CLAUDE_CONFIG_DIR: path.join(dir, '.claude'), ANTHROPIC_BASE_URL: ai.url, ANTHROPIC_API_KEY: 'fake-key', DISABLE_TELEMETRY: '1', SECRET_TOKEN: 'must-not-leak', NO_PROXY: '*', ...env }
+      env: { PATH: process.env.PATH, HOME: dir, CLAUDE_CONFIG_DIR: path.join(dir, '.claude'), ANTHROPIC_BASE_URL: ai.url, DISABLE_TELEMETRY: '1', SECRET_TOKEN: 'must-not-leak', NO_PROXY: '*', ...env }
     });
     proc.stdout.on('data', (d) => { log += d; }); proc.stderr.on('data', (d) => { log += d; });
     proc.done = new Promise((r) => proc.on('exit', (c) => r(c)));

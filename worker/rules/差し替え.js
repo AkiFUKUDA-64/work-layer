@@ -56,7 +56,7 @@ function wkNext(params, ai) {
   var board = wkSeat_(ai).via === 'board';
   if (P.chat && !board && P.chat.threads.has(String((params && params.request_id) || '').trim())) throw wkErr_('CHAT_THREAD', 'この依頼は常駐サーバーが直接起動します');
   var res = gas_wkNext(params, ai);
-  res.items = (res.items || []).filter(function (it) { return board || !P.chat || !P.chat.threads.has(it.id); });
+  res.items = (res.items || []).filter(function (it) { return !P.chat || !P.chat.threads.has(it.id) || (board && !P.chat.runOf(it.id)); }); // 直接動かしている最中の会話は渡さない
   var st = wkStorage_();
   (res.items || []).forEach(function (it) {
     var talk = P.chat ? P.chat.boardBody(it.id) : '';
@@ -69,7 +69,7 @@ function wkNext(params, ai) {
 
 // ---------- 追加: 作業中の進捗報告（状態・担当・更新時刻は変えない。停滞判定や30分超判定を延ばさないため） ----------
 WK_AI_ACTIONS.push('wk_progress', 'wk_inbox', 'wk_reply');
-WK_OWNER_ACTIONS.push('wk_chat_send', 'wk_chat_stop', 'wk_chat_answer', 'wk_chat_open');
+WK_OWNER_ACTIONS.push('wk_chat_send', 'wk_chat_stop', 'wk_chat_answer', 'wk_chat_open', 'wk_chat_paste');
 
 function wkDispatchAi_(action, params, ai) {
   if (action === 'wk_progress') return wkProgress(params, ai);

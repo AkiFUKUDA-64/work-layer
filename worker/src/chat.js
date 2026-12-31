@@ -10,8 +10,8 @@ const HANDOFF_MAX = 16000;
 const ASK_TTL_MS = 24 * 3600000;
 const ACTIVE = new Set(['sent', 'running']);
 const HOST = '常駐サーバー';
-const TOOLS = { work_report: 'wk_report', work_verify: 'wk_verify', work_gate: 'wk_gate', work_claim: 'wk_claim', work_recall: 'wk_recall', work_remember: 'wk_propose' };
-export const CHAT_ACTIONS = { wk_chat_send: 'send', wk_chat_stop: 'stop', wk_chat_answer: 'answer', wk_chat_open: 'open' };
+const TOOLS = { work_route: 'wk_route', work_report: 'wk_report', work_verify: 'wk_verify', work_gate: 'wk_gate', work_claim: 'wk_claim', work_recall: 'wk_recall', work_remember: 'wk_propose' };
+export const CHAT_ACTIONS = { wk_chat_send: 'send', wk_chat_stop: 'stop', wk_chat_answer: 'answer', wk_chat_open: 'open', wk_chat_paste: 'paste' };
 
 const newId = (p) => p + '_' + randomUUID().replace(/-/g, '').slice(0, 20);
 
@@ -240,11 +240,11 @@ export class Chat {
       const u = this.unit(r['単位id']);
       if (!u || u['状態'] === '停止') continue;
       const agent = agents.find((a) => a.ai === r['担当']);
-      if (agent && agent.ready) this.startRun(r, t, purpose);
+      if (agent && agent.ready) this.startRun(r, t, purpose, agents);
     }
   }
 
-  // ---------- 常駐サーバーから起動しない席（ムニン＝掲示板、Claude＝Claudeアプリ） ----------
+  // ---------- 常駐サーバーから起動しない席（ムニン＝掲示板、Claude・Gemini＝本人のアプリ） ----------
   via(ai) { return this.rules.wkSeat_(ai).via || ''; }
 
   version(reqId) { const m = this.messages(reqId).filter((x) => x.kind === 'text').at(-1); return m ? String(m.seq) : ''; }
@@ -265,7 +265,7 @@ export class Chat {
     return { id: 'MEM-' + all.at(-1).id, count: all.length };
   }
 
-  /** Claudeアプリなどが受け取る依頼の一覧。version は「どこまで読んで答えたか」の印 */
+  /** 本人のアプリが受け取る依頼の一覧。version は「どこまで読んで答えたか」の印 */
   inbox(ai) {
     if (this.rules.wkGetGlobalStop_().active) this.fail('GLOBAL_STOPPED', '全体停止中です');
     const items = [];
@@ -288,20 +288,32 @@ export class Chat {
     const id = String(p.request_id || '').trim(), text = String(p.text || '').trim(), r = this.request(id);
     const hit = this.rules.wkGuardPiiOrStop_(this.st(), [text, id], ai, r ? r['単位id'] : '', r ? id : '');
     if (hit) return hit;
+    return this.deliver(r, id, text, ai, p.version, {});
+  }
+
+  /** 本人が、アプリの返答を画面に貼り付ける（コネクタを使えないとき） */
+  paste(p) {
+    const id = String(p.request_id || '').trim(), text = String(p.text || '').trim(), r = this.request(id), ai = r ? r['担当'] : '';
+    this.rules.wkAssertNoPiiForOwner_([text]);
+    if (r && this.via(ai) !== 'app') this.fail('INVALID_STATE', '貼り付けられるのは、アプリが答える席の返答だけです');
+    return this.deliver(r, id, text, ai, p.version, { pasted: true });
+  }
+
+  deliver(r, id, text, ai, version, data) {
     if (this.rules.wkGetGlobalStop_().active) this.fail('GLOBAL_STOPPED', '全体停止中です');
     if (!r || !this.threads.has(id)) this.fail('REQUEST_NOT_FOUND', '会話が見つかりません');
     if (!text) this.fail('BODY_REQUIRED', '返答が空です');
     if (text.length > TEXT_MAX) this.fail('TOO_LARGE', `返答は${TEXT_MAX}文字までです`);
     const u = this.unit(r['単位id']);
     if (!u || u['状態'] === '停止') this.fail('UNIT_STOPPED', '単位が停止中です');
-    if (r['担当'] !== ai || r['状態'] !== '作業中' || this.runOf(id)) this.fail('INVALID_STATE', 'この依頼は、いまあなたの番ではありません');
-    if (String(p.version || '') !== this.version(id)) this.fail('NEW_MESSAGE', '会話が進んでいます。もう一度読んでから答えてください');
-    this.put({ request_id: id, role: 'ai', kind: 'text', who: ai, text });
-    this.move(r, 'あなた待ち', '本人', '返答を確認', ai, '返答した');
+    if (r['担当'] !== ai || r['状態'] !== '作業中' || this.runOf(id)) this.fail('INVALID_STATE', 'この依頼は、返答待ちではありません');
+    if (String(version || '') !== this.version(id)) this.fail('NEW_MESSAGE', '会話が進んでいます。もう一度読んでから答えてください');
+    this.put({ request_id: id, role: 'ai', kind: 'text', who: ai, text, data });
+    this.move(r, 'あなた待ち', '本人', '返答を確認', ai, data.pasted ? '返答を本人が貼り付けた' : '返答した');
     return { ok: true, request_id: id, status: 'あなた待ち' };
   }
 
-  startRun(r, t, purpose) {
+  startRun(r, t, purpose, agents) {
     const ai = r['担当'];
     // 2回開始の停止基準は、ここでも gas/ の wk_next がそのまま判定する
     const got = this.rules.gas_wkNext({ request_id: r.id, start: purpose === 'work' }, ai);
@@ -311,6 +323,7 @@ export class Chat {
     const seen = t.sessions[ai] ? t.sessions[ai].seen : 0;
     const gate = purpose === 'work' ? this.approvedDeploy(r.id) : null;
     const task = purpose === 'verify' ? '次の会話の成果を検証し、必ず work_verify で合否を記録してください。合格は pass: true、不合格は pass: false と理由です。'
+      : purpose === 'route' ? this.routeTask(r, agents)
       : gate ? '本番反映が承認されました。次の内容を一字一句そのまま1回だけ実行し、結果を報告してください。\n\n' + gate.content : '';
     const fresh = all.filter((m) => m.seq > seen);
     const last = fresh.at(-1);
@@ -331,6 +344,12 @@ export class Chat {
     this.runs.set(run.id, run);
     this.e.store.markReceived(r.id, ai, run.started_at);
     this.tell({ type: 'run', run: JSON.parse(run.command) });
+  }
+
+  routeTask(r, agents) {
+    const usable = (ai) => this.via(ai) === 'app' || agents.some((x) => x.ai === ai && x.ready);
+    const list = this.allowedAis(r).map((a) => `${a}（${this.rules.wkSeat_(a).role}${usable(a) ? '' : '。今は使えない'}）`).join('、');
+    return `次の依頼の担当AIを1人選び、必ず work_route で記録してください。依頼には答えないでください。候補: ${list}\nassignee には括弧の前の名前だけを書く。コードを作る・直す依頼は、コード制作専用の担当を code: true を付けて選ぶ。調査・文案・相談は、コード制作専用ではない担当を選ぶ。`;
   }
 
   approvedDeploy(reqId) {

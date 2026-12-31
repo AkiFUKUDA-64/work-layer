@@ -88,7 +88,7 @@ const SHOT = process.env.SHOT_DIR;
 
     await fresh('u_hakosuu');
     const seats = await b.js(`[...document.querySelectorAll('#aiSel optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)])`);
-    assert.deepStrictEqual(seats, [['コード制作', ['Antigravity — agy', 'Claude Code — claude']], ['調査・文案・相談', ['Gemini席 — gemini', 'Claude席 — Claudeアプリ', 'ムニン — 掲示板']]]);
+    assert.deepStrictEqual(seats, [['コード制作', ['Antigravity — agy', 'Claude Code — claude']], ['調査・文案・相談', ['Gemini席 — Geminiアプリ', 'Claude席 — Claudeアプリ', 'ムニン — 掲示板']]]);
     assert.strictEqual(await b.js(`document.getElementById('aiSel').value`), '');
     await b.js(`(() => { const s = document.getElementById('aiSel'); s.value = 'Antigravity'; s.dispatchEvent(new Event('change')); })()`);
     await b.until(`/コード制作専用/.test(document.getElementById('input').placeholder)`); await shot('7_Antigravity');
@@ -101,6 +101,14 @@ const SHOT = process.env.SHOT_DIR;
     const inbox = (await w.ai('Claude', 'wk_inbox', {})).data.items.find((x) => x.request_id === rid);
     assert.ok((await w.ai('Claude', 'wk_reply', { request_id: rid, version: inbox.version, text: 'アプリからの返答' })).ok);
     await b.until(`/アプリからの返答/.test(document.getElementById('timeline').innerText) && !document.querySelector('[data-app]')`); await idle();
+    await say('Geminiとして相談', 'Gemini'); await b.until(`!!document.querySelector('[data-app=copy]')`);
+    assert.strictEqual(await b.js(`document.querySelector('[data-app=copy]').href`), 'https://gemini.google.com/app');
+    await b.js(`window.__copied = ''; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => { window.__copied = t; return Promise.resolve(); } } }); document.querySelector('[data-app=copy]').addEventListener('click', (e) => e.preventDefault()); document.querySelector('[data-app=copy]').click()`);
+    assert.ok(await b.js(`window.__copied.includes('Geminiとして相談') && window.__copied.includes('アプリからの返答') && window.__copied.includes('${rid}')`)); await shot('8b_Gemini席');
+    await b.js(`document.querySelector('.card details').open = true; document.querySelector('[data-paste=text]').value = '電話 090-1234-5678'; document.querySelector('[data-paste=send]').click()`);
+    await b.until(`/個人情報/.test(document.getElementById('banner').innerText)`); assert.strictEqual(await b.js(`document.querySelector('[data-paste=text]').value`), '電話 090-1234-5678');
+    await shot('8c_貼り付け'); await b.js(`document.querySelector('[data-paste=text]').value = '**貼り付けた**返答'; document.querySelector('[data-paste=send]').click()`);
+    await b.until(`/貼り付けた返答/.test(document.getElementById('timeline').innerText) && !document.querySelector('[data-app]')`); await idle();
     ok('7b. 席と起動先を分けて表示。Antigravity・Claude Codeは自動で選ばれず、送った後はおまかせに戻る');
 
     // 記憶: 2つの席が同じ記憶を使うと、つながり・索引・候補が画面に出る

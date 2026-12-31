@@ -1,19 +1,19 @@
 // 台帳本体（Durable Object）。保存・配信・通知送信・予約起動の配線だけを持ち、業務ルールは engine.js / gas/ にある。
 import { DurableObject } from 'cloudflare:workers';
 import { Engine } from './engine.js';
+import { Grants } from './oauth.js';
 
 const AUTH_WAIT_MS = 10000;
 const MAX_WS_MESSAGE = 4096;
 const MAX_HOST_MESSAGE = 512 * 1024;
 
 /**
- * Gemini／Claudeとして頼んだ仕事が、Antigravity／Claude Codeの使用量で動かないようにする最後の関門。
- * 常駐サーバー側の確認が古い・緩い場合でも、ここで使えない扱いにする。
+ * Gemini／Claudeとして頼んだ仕事が、Antigravity／Claude Codeの使用量や、使った分だけ請求されるAPIで動かないようにする最後の関門。
+ * この2席は本人のアプリだけが答える。常駐サーバー側の確認が古い・緩い場合でも、ここで使えない扱いにする。
  */
 function seatGuard(a) {
-  if (a.ai === 'ムニン') return { ...a, ready: false, note: '掲示板で呼びます' };
-  if (a.ai === 'Claude' && a.ready && a.launch !== 'Claude API') return { ...a, ready: false, note: '起動先がClaude Codeのため、Claudeとしては使えません' };
-  if (a.ai === 'Gemini' && a.ready && a.launch !== 'gemini') return { ...a, ready: false, note: '起動先がGemini CLIだと確かめられません' };
+  if (a.ai === 'ムニン' && a.ready && a.launch !== 'Museガジェット') return { ...a, ready: false, note: '掲示板で呼びます' };
+  if (a.ai === 'Claude' || a.ai === 'Gemini') return { ...a, ready: false, note: a.ai + 'アプリが答えます' };
   return a;
 }
 
@@ -26,6 +26,7 @@ export class WorkLedger extends DurableObject {
       db: { all: (q, ...p) => sql.exec(q, ...p).toArray(), run: (q, ...p) => { sql.exec(q, ...p); } },
       tx: (fn) => ctx.storage.transactionSync(fn)
     });
+    this.grants = new Grants(this.engine.db, () => this.engine.now(), (ai) => this.engine.seatKey(ai));
     // 生存確認は Durable Object を起こさずに応答する
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
@@ -57,22 +58,34 @@ export class WorkLedger extends DurableObject {
   // ---------- 常駐サーバー ----------
   hostSocket() { return this.ctx.getWebSockets().find((ws) => (ws.deserializeAttachment() || {}).role === 'host') || null; }
   agents() { const ws = this.hostSocket(); return ws ? ws.deserializeAttachment().agents : []; }
-  /** 画面に見せる席。常駐サーバーから起動しない席（掲示板・Claudeアプリ）も加える */
+  direct(ai) { return this.agents().some((a) => a.ai === ai && a.ready); }
+  watchView() { return this.engine.watchView(this.direct('ムニン')); }
+  /** 画面に見せる席。常駐サーバーから起動しない席（掲示板・本人のアプリ）も加える */
   agentsFrame() {
     const list = this.agents();
     for (const { ai, via, ready } of this.engine.viaSeats()) {
       const i = list.findIndex((a) => a.ai === ai);
       if (i >= 0 && list[i].ready) continue; // 常駐サーバーから直接動かせるなら、そちらを使う
-      const a = { ai, via, ready, note: ready ? '' : '作業層にこの席の鍵が登録されていません', launch: via === 'board' ? '掲示板' : 'Claudeアプリ' };
+      const a = { ai, via, ready, note: ready ? '' : '作業層にこの席の鍵が登録されていません', launch: via === 'board' ? '掲示板' : ai + 'アプリ' };
       if (i >= 0) list[i] = a; else list.push(a);
     }
     return { type: 'agents', online: !!this.hostSocket(), agents: list };
   }
-  /** アプリの入口（/mcp）を使える席の名前。鍵が違えば '' */
+  /** アプリの入口（/mcp）を使える席の名前。鍵・札が違えば '' */
   appSeat(key) {
     const who = this.engine.principal({ wkey: key });
-    return who && who.role === 'ai' && this.engine.chat.via(who.name) ? who.name : '';
+    return who && who.role === 'ai' && this.engine.chat.via(who.name) ? who.name : this.grants.seatOf(key);
   }
+  appCommand(key, action, params) {
+    const ai = this.appSeat(key);
+    return ai ? this.command({ action, ai, wkey: this.engine.seatKey(ai), params }) : { ok: false, error: 'サインインし直してください' };
+  }
+  /** 本人がその席の作業鍵を入れたときだけ、引き換え用のコードを返す */
+  appAllow(ai, key, q) {
+    const who = this.engine.principal({ wkey: key });
+    return who && who.role === 'ai' && who.name === ai ? this.grants.code(ai, q) : '';
+  }
+  appExchange(p) { return this.ctx.storage.transactionSync(() => this.grants.exchange(p)); }
   toHost(list) {
     const ws = list && list.length ? this.hostSocket() : null;
     if (ws) list.forEach((m) => send(ws, m));
@@ -155,13 +168,14 @@ export class WorkLedger extends DurableObject {
       this.after(this.engine.host((chat) => chat.sync(live)));
       this.settle();
       this.toOwners([{ ...this.agentsFrame(), touched_units: [] }]);
+      this.toWatchers();
       return;
     }
 
     if (m.type === 'auth' && m.watch === true) {
       if (!this.engine.isWatch(m.wkey)) { ws.close(4401, '認証エラー'); return; }
       ws.serializeAttachment({ role: 'watch' });
-      send(ws, this.engine.watchView());
+      send(ws, this.watchView());
       return;
     }
     if (m.type === 'auth') {
@@ -185,7 +199,7 @@ export class WorkLedger extends DurableObject {
 
   webSocketClose(ws, code) {
     const wasHost = (ws.deserializeAttachment() || {}).role === 'host';
-    if (wasHost) { ws.serializeAttachment({ role: 'gone' }); this.toOwners([{ ...this.agentsFrame(), touched_units: [] }]); }
+    if (wasHost) { ws.serializeAttachment({ role: 'gone' }); this.toOwners([{ ...this.agentsFrame(), touched_units: [] }]); this.toWatchers(); }
     try { ws.close(code === 1005 || code === 1006 ? 1000 : code, '終了'); } catch { /* 切断済み */ }
   }
   webSocketError() {}
@@ -214,7 +228,7 @@ export class WorkLedger extends DurableObject {
   toWatchers() {
     const socks = this.ctx.getWebSockets().filter((ws) => (ws.deserializeAttachment() || {}).role === 'watch');
     if (!socks.length) return;
-    const view = JSON.stringify(this.engine.watchView());
+    const view = JSON.stringify(this.watchView());
     socks.forEach((ws) => send(ws, view));
   }
 

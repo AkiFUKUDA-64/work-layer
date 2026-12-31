@@ -1,6 +1,6 @@
-// Claudeアプリなど、本人のアプリから作業層を使うための入口（リモートMCP / Streamable HTTP、状態なし）。
+// 本人のアプリ（Claude・Gemini）から作業層を使うための入口（リモートMCP / Streamable HTTP、状態なし）。
 // ここは形式の変換だけ。担当の確認・承認・個人情報検知・停止は、通常のAI向けAPIと同じ command() を通す。
-// 鍵は Authorization: Bearer でだけ受け取る（URLには載せない）。使えるのは常駐サーバーから起動しない席だけ。
+// Authorization: Bearer に、席の作業鍵か、サインイン（oauth.js）で渡した札を載せる。URLには載せない。使えるのは常駐サーバーから起動しない席だけ。
 const str = (description) => ({ type: 'string', description });
 const ID = str('work_inbox が返した request_id');
 const TOOLS = {
@@ -39,6 +39,7 @@ const TOOLS = {
 const RULES = [
   '作業層は、本人がAIに仕事を頼む画面。あなたはその中の1つの席で、調査・文案・相談を受け持つ。',
   '進め方: work_inbox で依頼を受け取り、1件ずつ答えを作って work_reply で返す。受け箱が空なら、何もせず「依頼はありません」とだけ答える。',
+  '本人が依頼のid（REQ-）を挙げたら、その依頼だけに答える。',
   '返答は日本語で、結論から短く。必要ならWeb検索などで確かめ、出典を書く。',
   'コードを作る・直す依頼は引き受けず、担当を「おまかせ」かコード制作の担当に変えて送るよう返答する。',
   '削除・外部送信・購入は、ほかのコネクタが使えても自分で実行せず、work_gate で承認カードを出す。',
@@ -53,11 +54,11 @@ function show(name, d) {
 }
 
 /** @param ledger 台帳（Durable Object）。text は読み込み済みの本文 */
-export async function mcp(req, text, ledger) {
+export async function mcp(req, text, ledger, origin) {
   const out = (status, body, headers) => new Response(body ? JSON.stringify(body) : null, { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers } });
   const key = (/^Bearer\s+(\S+)$/i.exec(req.headers.get('Authorization') || '') || [])[1] || '';
   const ai = key ? await ledger.appSeat(key) : '';
-  if (!ai) return out(401, { error: 'unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
+  if (!ai) return out(401, { error: 'unauthorized' }, { 'WWW-Authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"` });
   if (req.method !== 'POST') return out(405, null, { Allow: 'POST' });
   let m;
   try { m = JSON.parse(text); } catch { m = null; }
@@ -78,7 +79,7 @@ export async function mcp(req, text, ledger) {
     const given = p.arguments && typeof p.arguments === 'object' ? p.arguments : {};
     const params = Object.fromEntries(Object.keys(t.inputSchema.properties).filter((k) => given[k] !== undefined).map((k) => [k, given[k]]));
     const r = t.action === 'wk_gate' && !['delete', 'send', 'purchase'].includes(params.kind) ? { ok: false, error: 'この席から出せるのは、削除・外部送信・購入の承認カードだけです' }
-      : await ledger.command({ action: t.action, ai, wkey: key, params });
+      : await ledger.appCommand(key, t.action, params);
     return ok({ content: [{ type: 'text', text: r && r.ok ? show(p.name, r.data) : '受け付けられませんでした: ' + ((r && (r.error || r.code)) || '不明') }], isError: !(r && r.ok) });
   }
   return out(200, { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'unknown method' } });

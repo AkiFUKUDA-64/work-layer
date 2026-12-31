@@ -4,6 +4,7 @@
 //   node server.mjs --check   設定と、起動できるAIだけを確かめる（接続しない）
 // 構成は T3 Code（MIT, https://github.com/pingdotgg/t3code）にならう非公式の実装。同製品とは無関係。
 // ・AIへ台帳の鍵を渡さない。環境変数も必要なものだけに絞る
+// ・APIキーなど、使った分だけ請求される動かし方はしない（billing.mjs）
 // ・操作の許可は必ず作業層へ問い合わせる。通信が切れている間は何も許可しない
 // ・通信が60秒切れたら、停止の指示が届かないため、動いているAIを自分で止める
 import { readFileSync, existsSync, mkdirSync, statSync, realpathSync } from 'node:fs';
@@ -13,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { classify, signature, gateLabel } from './gate.mjs';
 import { startMcp } from './mcp.mjs';
+import { paidRoute } from './billing.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const OFFLINE_STOP_MS = Number(process.env.WORK_LAYER_OFFLINE_STOP_MS || 60000);
@@ -37,26 +39,25 @@ const real = (cmd) => { const p = cmd && which(cmd); return p ? realpathSync(p) 
 const exe = (c) => basename(c.command || DEFAULT_COMMAND[c.type] || c.type || '').replace(/\.(?:exe|cmd)$/i, '');
 /** 頼んだ席の使用量だけが減るよう、起動先の取り違えを止める。使えない席を別のAIで代用しない */
 function mixed(ai, c) {
-  const name = exe(c), same = (o) => o && real(o.command) && real(o.command) === real(c.command);
-  if (ai === 'ムニン') return '別アカウントのMuseのため、このPCからは起動しません。type を board にしてください';
-  if (ai === 'Claude') return c.type === 'claude_api' ? '' : `起動先がClaude Codeなど別のものです（${name}）。type を claude_api か app にしてください`;
-  if (c.type === 'claude_api') return 'claude_api はClaude席だけに使えます';
-  if (ai === 'Gemini') {
-    if (c.type !== 'acp' || name !== 'gemini') return `起動先がGemini CLIではありません（${name}）`;
-    if (Object.entries(conf.agents).some(([k, o]) => k !== ai && same(o))) return '起動先の実体が別の担当と同じです';
+  if (ai === 'Claude' || ai === 'Gemini') return `本人の${ai}アプリが答える席です。type を app にしてください`;
+  if (ai === 'ムニン' && c.type !== 'muse_gadget') return '別アカウントのMuseのため、type は muse_gadget か board にしてください';
+  if (c.type === 'muse_gadget') {
+    if (!['フギン', 'ムニン'].includes(ai)) return 'muse_gadget はフギンとムニンだけに使えます';
+    if (!c.socket) return 'socket の指定が必要です';
+    if (Object.entries(conf.agents).some(([k, o]) => k !== ai && o.socket && (home(o.socket) === home(c.socket) || real(o.socket) === (real(c.socket) || '-')))) return '別の担当と同じガジェットです';
   }
-  if (ai === 'Antigravity' && (/^gemini/i.test(name) || same(conf.agents.Gemini))) return '起動先がGemini CLIになっています';
+  if (/^gemini/i.test(exe(c)) || /^gemini/i.test(basename(real(c.command)))) return 'Gemini CLIは、Google AI Pro／Ultraの枠では使えません';
   return '';
 }
-const PROVIDERS = ['claude', 'claude_api', 'muse', 'acp'];
+const PROVIDERS = ['claude', 'muse', 'muse_gadget', 'acp'];
 // このPCで起動しない席。設定に書いておくと --check で呼び方が分かる
-const ELSEWHERE = { 'ムニン': ['board', '掲示板で呼びます'], Claude: ['app', 'Claudeアプリが答えます'] };
+const ELSEWHERE = { 'ムニン': ['board', '掲示板で呼びます'], Claude: ['app', 'Claudeアプリが答えます'], Gemini: ['app', 'Geminiアプリが答えます'] };
 const agents = await Promise.all(Object.entries(conf.agents || {}).map(async ([ai, c]) => {
   if (ELSEWHERE[ai] && ELSEWHERE[ai][0] === c.type) return { ai, ready: false, elsewhere: true, note: ELSEWHERE[ai][1], launch: '' };
   const cmd = c.command || DEFAULT_COMMAND[c.type] || '';
-  let note = !PROVIDERS.includes(c.type) ? '種類の指定が不正です' : c.type === 'acp' && !cmd ? 'command の指定が必要です' : cmd && !which(cmd) ? `${cmd} が見つかりません` : mixed(ai, c);
-  if (!note && c.type === 'claude_api') note = await (await import('./providers/claude_api.mjs')).check(c);
-  return { ai, ready: !note, note, launch: c.type === 'claude_api' ? 'Claude API' : exe(c) };
+  let note = paidRoute(c) || (!PROVIDERS.includes(c.type) ? '種類の指定が不正です' : c.type === 'acp' && !cmd ? 'command の指定が必要です' : cmd && !which(cmd) ? `${cmd} が見つかりません` : mixed(ai, c));
+  if (!note && c.type === 'muse_gadget') { c.socket = home(c.socket); note = await (await import('./providers/muse_gadget.mjs')).check(c, c.socket); }
+  return { ai, ready: !note, note, launch: c.type === 'muse_gadget' ? 'Museガジェット' : exe(c) };
 }));
 
 if (process.argv.includes('--check')) {
@@ -182,7 +183,6 @@ function start(run) {
     async permit(op) {
       if (abort.signal.aborted) return { allow: false, message: '停止しました' };
       op.outside = !!op.path && relative(cwd, resolve(cwd, op.path)).startsWith('..');
-      if (run.ai === 'Gemini' && ['command', 'edit', 'delete'].includes(op.kind)) return { allow: false, message: 'Gemini席は調査・文案・相談用です。編集・コマンドは実行できません。コードの依頼は、担当を「おまかせ」かコード制作の担当に変えて送るよう本人へ案内してください。' };
       const c = classify(op);
       if (c.need === 'none' && !op.outside) return { allow: true };
       if (run.gate && !gateUsed && op.kind === 'command' && op.command.trim() === run.gate.content.trim()) {

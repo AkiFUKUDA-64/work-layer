@@ -88,10 +88,15 @@ export class Engine {
     return ai ? { role: 'ai', name: ai } : null;
   }
 
+  /** 席の作業鍵。登録がなければ '' */
+  seatKey(ai) {
+    const p = this.P.PropertiesService.getScriptProperties();
+    return this.rules.wkPropNamesForAi_(ai).map((n) => String(p.getProperty(n) || '')).find((v) => v.length >= 32) || '';
+  }
+
   /** 常駐サーバーから起動しない席と、その鍵が登録済みか */
   viaSeats() {
-    const p = this.P.PropertiesService.getScriptProperties();
-    return Object.entries(this.rules.WK_AI_SEATS).filter(([, s]) => s.via).map(([ai, s]) => ({ ai, via: s.via, ready: this.rules.wkPropNamesForAi_(ai).some((n) => String(p.getProperty(n) || '').length >= 32) }));
+    return Object.entries(this.rules.WK_AI_SEATS).filter(([, s]) => s.via).map(([ai, s]) => ({ ai, via: s.via, ready: !!this.seatKey(ai) }));
   }
 
   // ---------- コマンド実行 ----------
@@ -249,12 +254,12 @@ export class Engine {
   }
 
   /** 見張りに渡す現在の様子。noted = いまの状態・担当について、見張りが知らせ終えたか */
-  watchView() {
+  watchView(direct) {
     const { home } = this.snapshot();
     const stoppedUnits = new Set(home.units.filter((u) => u.status === '停止').map((u) => u.id));
     const noted = (id) => !!this.store.receivedBy(id, WATCH);
     // 会話（常駐サーバーが直接起動する分）は、停止と承認だけを知らせる。起動や返答の知らせは出さない
-    const open = home.requests.filter((r) => r.status !== '完了' && (!r.chat || r.status === '停止' || r.assignee === 'ムニン'));
+    const open = home.requests.filter((r) => r.status !== '完了' && (!r.chat || r.status === '停止' || (r.assignee === 'ムニン' && !direct))); // direct: ムニンを常駐サーバーが直接動かしている
     const memory = this.tx(() => this.chat.memoryNotice());
     const waiting = new Set(open.filter((r) => r.status === 'あなた待ち').map((r) => r.id));
     return {

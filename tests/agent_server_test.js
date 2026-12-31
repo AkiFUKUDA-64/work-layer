@@ -5,6 +5,8 @@ const fs = require('fs'), path = require('path'), assert = require('assert');
 const { startWorker, WATCH_KEY, KEYS } = require('./worker_runtime');
 const { startAgents, owner } = require('./agent_server');
 const startBoard = require('./fakes/board');
+const startApp = require('./fakes/app');
+const startGadget = require('./fakes/gadget');
 const ok = (s) => { ok.n = (ok.n || 0) + 1; console.log('  ok  ' + s); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const only = process.argv[2];
@@ -22,7 +24,7 @@ async function groupA() {
   const { w, h, o, end } = await setup();
   try {
     assert.deepStrictEqual(o.agents.agents.filter((a) => !a.ready).map((a) => a.ai), ['Grok']);
-    assert.deepStrictEqual(o.agents.agents.filter((a) => a.via).map((a) => [a.ai, a.via, a.launch]), [['Claude', 'app', 'Claudeアプリ'], ['ムニン', 'board', '掲示板']]);
+    assert.deepStrictEqual(o.agents.agents.filter((a) => a.via).map((a) => [a.ai, a.via, a.launch]), [['Claude', 'app', 'Claudeアプリ'], ['Gemini', 'app', 'Geminiアプリ'], ['ムニン', 'board', '掲示板']]);
     ok('A1. 起動できるAIが画面へ伝わる（コマンドが無いAIは不可と分かる）');
 
     // 会話と続き
@@ -221,10 +223,10 @@ async function groupD() {
 }
 
 async function groupC() {
-  const { h, o, end } = await setup();
+  const { w, h, o, end } = await setup(), gemini = startApp(w);
   try {
     const of = (ai) => o.agents.agents.find((a) => a.ai === ai);
-    assert.deepStrictEqual([of('Gemini').launch, of('Antigravity').launch, of('Claude Code').launch, of('Claude').launch], ['gemini', 'agy', 'claude', 'Claudeアプリ']);
+    assert.deepStrictEqual([of('Gemini').launch, of('Antigravity').launch, of('Claude Code').launch, of('Claude').launch], ['Geminiアプリ', 'agy', 'claude', 'Claudeアプリ']);
     ok('C1. 起動先が別々に伝わる。Claude席は、設定がClaude Codeでもそれを起動先にしない');
 
     const { request_id: id } = await o.do('wk_chat_send', { unit_id: 'u_hakosuu', ai: 'Antigravity', text: '許可テスト' });
@@ -264,12 +266,12 @@ async function groupC() {
     ok('C3b. ムニンがコード制作と判断した依頼は、コード専用AIへ振り分けて動く。続きは毎回ムニンが判断する');
 
     const { request_id: x } = await o.do('wk_chat_send', { unit_id: 'u_report', ai: 'Gemini', text: '許可テスト' }); await idle(o, x, 'Gemini席');
-    assert.ok(o.of(x, 'ask').length === 0 && !fs.existsSync(path.join(h.dir, 'u_report/acp.txt')));
+    assert.ok(o.of(x, 'text').at(-1).text === 'Geminiの返答です。' && !/起動 Gemini/.test(h.log()));
     for (const u of o.units.values()) {
       if (u.assignees.includes('Antigravity')) assert.ok(u.assignees.includes('Gemini'), u.name);
       if (u.assignees.includes('Claude Code')) assert.ok(u.assignees.includes('Claude'), u.name);
     }
-    ok('C3c. コード役がいる全単位にGemini／Claudeの席がある。Gemini席は編集・コマンドを実行できない');
+    ok('C3c. コード役がいる全単位にGemini／Claudeの席がある。Gemini席はPCで何も起動しない');
 
     const n0 = h.ai.seen.length;
     const { request_id: c } = await o.do('wk_chat_send', { unit_id: 'u_report', ai: 'Claude', text: 'Claudeとして相談' }); await sleep(600);
@@ -282,30 +284,43 @@ async function groupC() {
       return r.stdout.toString() + r.stderr;
     };
     for (const n of ['agy', 'gemini']) fs.writeFileSync(path.join(h.dir, n), '#!/bin/sh\n', { mode: 0o755 });
-    const agy = { type: 'acp', command: 'agy', args: ['acp'] }, gem = { type: 'acp', command: 'gemini', args: ['--acp'] }, cc = { type: 'claude' };
-    assert.ok(!/起動できません/.test(check({ Gemini: gem, Antigravity: agy, 'Claude Code': cc })));
-    assert.ok(/起動できません  Gemini .*Gemini CLIではありません/.test(check({ Gemini: agy })));
-    assert.ok(/起動できません  Gemini .*Gemini CLIではありません/.test(check({ Gemini: cc })));
-    assert.ok(/起動できません  Antigravity .*Gemini CLIになって/.test(check({ Antigravity: gem })));
-    fs.unlinkSync(path.join(h.dir, 'gemini')); fs.symlinkSync(path.join(h.dir, 'agy'), path.join(h.dir, 'gemini'));
-    assert.ok(/起動できません  Gemini .*別の担当と同じ/.test(check({ Gemini: gem, Antigravity: agy })));
-    for (const x of [cc, gem, { type: 'acp', command: 'agy' }]) assert.ok(/起動できません  Claude /.test(check({ Claude: x })));
-    assert.ok(/起動できません  ムニン .*別アカウント/.test(check({ 'ムニン': { type: 'claude' } })) && /起動できません  Gemini /.test(check({ Gemini: { type: 'claude_api' } })));
-    assert.ok(/このPCでは起動しません  ムニン（掲示板/.test(check({ 'ムニン': { type: 'board' }, Gemini: gem })));
-    assert.ok(/起動できません  Claude → Claude API（.*ログインしていません/.test(check({ Claude: { type: 'claude_api' } })));
+    const agy = { type: 'acp', command: 'agy', args: ['acp'] }, cc = { type: 'claude' }, no = (ai, c, why) => assert.ok(new RegExp('起動できません  ' + ai + ' .*' + why).test(check({ [ai]: c })), ai + JSON.stringify(c) + check({ [ai]: c }));
+    assert.ok(!/起動できません/.test(check({ Gemini: { type: 'app' }, Claude: { type: 'app' }, 'ムニン': { type: 'board' }, Antigravity: agy, 'Claude Code': cc })));
+    for (const ai of ['Claude', 'Gemini']) for (const c of [cc, agy, { type: 'acp', command: 'gemini' }]) no(ai, c, '本人の' + ai + 'アプリが答える席');
+    no('Antigravity', { type: 'acp', command: 'gemini' }, 'Gemini CLI'); no('ムニン', cc, '別アカウント');
+    fs.unlinkSync(path.join(h.dir, 'gemini')); fs.symlinkSync(path.join(h.dir, 'agy'), path.join(h.dir, 'gemini-x')); fs.writeFileSync(path.join(h.dir, 'gemini'), '', { mode: 0o755 });
+    fs.symlinkSync(path.join(h.dir, 'gemini'), path.join(h.dir, 'other')); no('Grok', { type: 'acp', command: 'other' }, 'Gemini CLI');
     ok('C5. 起動先を取り違えた設定（別名のリンクも含む）では、その席を起動しない');
-  } finally { await end(); }
 
-  // 名前は gemini でも、中身がAntigravityなら何も頼まずに止める
-  const t = await setup({ env: { FAKE_ACP_NAME: 'antigravity' } });
+    // 使った分だけ請求される動かし方は、どの席でも起動しない
+    no('Claude', { type: 'claude_api' }, '請求されるため使えません');
+    for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'GEMINI_API_KEY', 'GOOGLE_CLOUD_PROJECT', 'OPENAI_API_KEY']) { no('Claude Code', { ...cc, pass_env: [k] }, k + '.*料金'); no('Antigravity', { ...agy, env: { [k]: 'x' } }, k + '.*料金'); }
+    no('Claude Code', { ...cc, env: { ANTHROPIC_BASE_URL: 'https://example.test' } }, '料金'); no('Antigravity', { ...agy, args: ['--api-key=SECRET_ARG'] }, '料金');
+    assert.ok(!/SECRET_ARG/.test(check({ Antigravity: { ...agy, args: ['--api-key=SECRET_ARG'] } })));
+    ok('C6. APIキー・クラウド契約を渡す設定は、料金がかかりうるため起動しない');
+  } finally { gemini.close(); await end(); }
+
+  // 設定では分からない場合（PCのログインがAPIキー）も、依頼を送る前に止める
+  const t = await setup({ login: false });
   try {
-    const { request_id: id } = await t.o.do('wk_chat_send', { unit_id: 'u_report', ai: 'Gemini', text: '調べて' }); await idle(t.o, id, '偽物の検出');
-    assert.ok(t.o.of(id, 'text').length === 1 && t.o.of(id, 'note').some((m) => /Gemini CLIだと確かめられない.*代用していません/.test(m.text)));
-    ok('C6. 起動した相手がGemini CLIと名乗らなければ、依頼を送らずに止めて表示する');
+    fs.writeFileSync(path.join(t.h.dir, '.claude/.claude.json'), JSON.stringify({ primaryApiKey: 'sk-ant-api03-FAKE', hasCompletedOnboarding: true }));
+    const { request_id: id } = await t.o.do('wk_chat_send', { unit_id: 'u_lms', ai: 'フギン', text: '相談です' }); await idle(t.o, id, 'APIキーのログイン');
+    assert.ok(t.o.of(id, 'text').length === 1 && t.o.of(id, 'note').some((m) => /追加の費用がかかるため止めました（APIキー/.test(m.text)), JSON.stringify(t.o.of(id)));
+    assert.ok(!t.h.ai.seen.some((s) => /相談です/.test(s.words)));
+    ok('C7. PCのClaude CodeがAPIキーでログインされていたら、依頼を送らずに止めて表示する');
   } finally { await t.end(); }
+
+  // プランの枠を超えた追加使用に入ったら、その場で止める
+  const v = await setup();
+  try {
+    v.h.ai.overage = true;
+    const { request_id: id } = await v.o.do('wk_chat_send', { unit_id: 'u_lms', ai: 'フギン', text: '長文テスト' }); await idle(v.o, id, '追加使用');
+    assert.ok(v.o.of(id, 'note').some((m) => /プランの枠を超えた追加使用/.test(m.text)), JSON.stringify(v.o.of(id)));
+    ok('C8. プランの枠を超えた追加使用に入ると、その場で止めて表示する');
+  } finally { await v.end(); }
 }
 
-// Claude席: アプリのコネクタ（MCP）と、Claude APIの直接呼び出し。もう1つ、Muse方式の起動もここで確かめる
+// Claude席・Gemini席: アプリのコネクタ（MCP）とサインイン・貼り付け。もう1つ、Muse方式（Muse Code・ガジェット）もここで確かめる
 async function groupE() {
   const { w, h, o, end } = await setup();
   try {
@@ -348,44 +363,105 @@ async function groupE() {
     await o.until(() => o.stop === true, '全体停止');
     assert.ok(!JSON.stringify(await o.do('wk_chat_open', { request_id: pii })).includes('1234-5678'));
     assert.ok((await use('work_inbox')).isError);
-    await app.close();
+    await app.close(); await o.do('wk_resume', { all: true });
     ok('E3. アプリからも承認カード・個人情報での全体停止が効き、停止中は受け取れない');
+
+    // Geminiアプリ: 公式MCPクライアントのサインイン（登録→許可→引き換え）でつなぐ
+    const { UnauthorizedError } = await import('../agent-server/node_modules/@modelcontextprotocol/sdk/dist/esm/client/auth.js');
+    const back = 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-test';
+    const store = {}, auth = {
+      redirectUrl: back, clientMetadata: { client_name: 'Gemini', redirect_uris: [back, back.replace('oauth-redirect.', 'oauth-redirect-sandbox.'), back.replace('/r/', '/a/')], token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] },
+      clientInformation: () => store.client, saveClientInformation: (c) => { store.client = c; }, tokens: () => store.tokens, saveTokens: (x) => { store.tokens = x; },
+      redirectToAuthorization: (u) => { store.url = u; }, saveCodeVerifier: (x) => { store.verifier = x; }, codeVerifier: () => store.verifier
+    };
+    const link = () => new StreamableHTTPClientTransport(new URL(w.url + '/mcp'), { authProvider: auth });
+    const first = link();
+    await assert.rejects(new Client({ name: 'gemini', version: '1' }).connect(first), UnauthorizedError);
+    const form = await fetch(store.url), html = await form.text();
+    assert.ok(form.status === 200 && /Geminiアプリ/.test(html) && /frame-ancestors 'none'/.test(form.headers.get('content-security-policy')) && html.includes(back));
+    const press = (key, q = store.url.searchParams) => fetch(w.url + '/oauth/authorize', { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams([...q, ['key', key]]) });
+    for (const k of ['', 'x'.repeat(40), KEYS.Claude, KEYS['ムニン'], WATCH_KEY]) assert.strictEqual((await press(k)).status, 403);
+    const evil = new URLSearchParams(store.url.searchParams); evil.set('redirect_uri', 'https://evil.example/cb');
+    assert.strictEqual((await press(KEYS.Gemini, evil)).status, 400);
+    assert.strictEqual((await fetch(w.url + '/oauth/register', { method: 'POST', body: JSON.stringify({ redirect_uris: [back, 'https://evil.example/cb'] }) })).status, 400);
+    const to = new URL((await press(KEYS.Gemini)).headers.get('location')), code = to.searchParams.get('code');
+    assert.ok(to.href.startsWith(back) && to.searchParams.get('state') === store.url.searchParams.get('state'));
+    await first.finishAuth(code);
+    const token = (p) => fetch(w.url + '/oauth/token', { method: 'POST', body: new URLSearchParams(p) }).then(async (r) => [r.status, await r.json()]);
+    assert.strictEqual((await token({ grant_type: 'authorization_code', code, code_verifier: store.verifier, redirect_uri: back, client_id: store.client.client_id }))[0], 400, 'コードは1回だけ');
+    const code2 = new URL((await press(KEYS.Gemini)).headers.get('location')).searchParams.get('code');
+    assert.strictEqual((await token({ grant_type: 'authorization_code', code: code2, code_verifier: 'x'.repeat(43), redirect_uri: back, client_id: store.client.client_id }))[0], 400, 'PKCE');
+    const old = store.tokens; assert.ok(!JSON.stringify(old).includes(KEYS.Gemini));
+    const [st, renewed] = await token({ grant_type: 'refresh_token', refresh_token: old.refresh_token, client_id: store.client.client_id });
+    assert.ok(st === 200 && renewed.access_token !== old.access_token);
+    assert.strictEqual((await raw({ jsonrpc: '2.0', id: 1, method: 'ping' }, old.refresh_token)).status, 401);
+    const gem = new Client({ name: 'gemini', version: '1' }); await gem.connect(link());
+    const { request_id: g } = await o.do('wk_chat_send', { unit_id: 'u_exam', ai: 'Gemini', text: '架空の相談' });
+    const box = (await gem.callTool({ name: 'work_inbox', arguments: {} })).content[0].text, mine = JSON.parse(box.slice(box.indexOf('\n['))).find((x) => x.request_id === g);
+    assert.ok(!(await gem.callTool({ name: 'work_reply', arguments: { request_id: g, version: mine.version, text: 'Geminiアプリからの返答です。' } })).isError); await idle(o, g, 'Geminiの返答');
+    assert.strictEqual(o.of(g, 'text').at(-1).who, 'Gemini'); await gem.close();
+    ok('E4. Geminiアプリはサインインでつながる（公式MCPクライアントで確認）。別の席の鍵・別の戻り先・使い回しのコード・PKCE違いは断る');
+
+    // コネクタが無くても、本人が貼り付けて続けられる
+    await o.do('wk_chat_send', { request_id: g, ai: 'Gemini', text: '続きの相談' });
+    const ver = String(o.of(g, 'text').at(-1).seq);
+    assert.strictEqual((await o.raw('wk_chat_paste', { request_id: g, version: mine.version, text: '古い' })).code, 'NEW_MESSAGE');
+    assert.strictEqual((await o.raw('wk_chat_paste', { request_id: g, version: ver, text: '電話 090-1234-5678' })).code, 'PII_DETECTED');
+    assert.strictEqual((await w.ai('Gemini', 'wk_chat_paste', { request_id: g, version: ver, text: 'x' })).code, 'FORBIDDEN_AI_KEY');
+    await o.do('wk_chat_paste', { request_id: g, version: ver, text: '貼り付けた返答' }); await idle(o, g, '貼り付け');
+    assert.deepStrictEqual([o.of(g, 'text').at(-1).who, o.of(g, 'text').at(-1).data.pasted], ['Gemini', true]);
+    const { request_id: hu } = await o.do('wk_chat_send', { unit_id: 'u_lms', ai: 'フギン', text: '長文テスト' });
+    assert.strictEqual((await o.raw('wk_chat_paste', { request_id: hu, version: '1', text: 'x' })).code, 'INVALID_STATE');
+    ok('E5. コネクタなしでも、アプリの返答を本人が貼り付けて続けられる。古い会話への返答と個人情報は断る');
   } finally { await end(); }
 
-  const t = await setup({ agents: { Claude: { type: 'claude_api' }, 'フギン': { type: 'muse', command: path.join(__dirname, 'fakes/muse') } } });
+  const dir = fs.mkdtempSync('/tmp/wk-gadget-'), sock = path.join(dir, 'a.sock'), own = path.join(dir, 'b.sock');
+  const gadget = await startGadget(sock), mineOwn = await startGadget(own, { gid: process.getgid() });
+  const t = await setup({ agents: { 'ムニン': { type: 'muse_gadget', socket: sock, muse_name: '偽ムニン' }, 'フギン': { type: 'muse', command: path.join(__dirname, 'fakes/muse') } } });
   try {
-    const { o: p, h: k } = t, of = p.agents.agents.find((a) => a.ai === 'Claude');
-    assert.deepStrictEqual([of.ready, of.launch, of.via], [true, 'Claude API', undefined]);
-    const send = async (text, id) => { const r = await p.do('wk_chat_send', id ? { request_id: id, ai: 'Claude', text } : { unit_id: 'u_report', ai: 'Claude', text }); return r.request_id; };
-    const id = await send('長文テスト');
-    await p.until(() => p.partials.find((x) => x.request_id === id), '書きかけ'); await idle(p, id, 'APIの返答');
-    const s = k.ai.seen.at(-1);
-    assert.ok(!/claude-cli|claude-code/i.test(s.headers['user-agent']) && !s.tools.some((x) => /Bash|Edit|Read/.test(x)));
-    assert.deepStrictEqual(s.tools, ['work_gate', 'work_report', 'work_recall', 'work_remember', 'web_search', 'web_fetch']);
-    await send('検索テスト', id); await p.until(() => /検索して確かめました.*example\.test/.test(p.of(id, 'text').at(-1).text), '検索'); await idle(p, id, '検索後');
-    assert.ok(p.of(id, 'step').some((m) => m.text === 'Web検索: 架空の話題' && m.data.status === 'done'));
-    const [x, y] = k.ai.seen.slice(-2).map((q) => q.body);
-    assert.ok(y.messages.length === x.messages.length + 1 && y.messages[1].content[0].signature === 'sig-1' && /一つ目の文/.test(x.messages[0].content));
-    ok('E4. Claude席をClaude APIで起動。Claude Codeを使わず、書きながら返答し、検索と続きの会話ができる');
-
-    await send('送信カードテスト', id); await p.until(() => p.home[id].pending_gate, 'カード'); await p.until(() => p.home[id].chat.state === 'idle', '終了');
-    const r = await send('断りテスト'); await idle(p, r, '断り');
-    assert.ok(p.of(r, 'note').some((m) => /回答を控えました/.test(m.text)) && p.of(r, 'text').length === 1);
-    const q = await send('長文テスト'); await p.until(() => p.partials.find((m) => m.request_id === q), '開始'); await p.do('wk_chat_stop', { request_id: q }); await idle(p, q, '停止');
-    await sleep(300); assert.strictEqual(p.of(q, 'text').length, 1);
-    ok('E5. Claude APIでも承認カード・停止ボタン・回答を控えたときの表示が働く');
+    const { o: p, h: k } = t, of = (ai) => p.agents.agents.find((a) => a.ai === ai);
     const { request_id: m } = await p.do('wk_chat_send', { unit_id: 'u_lms', ai: 'フギン', text: '相談' }); await idle(p, m, 'Muse');
     assert.strictEqual(p.of(m, 'text').at(-1).text, '承知しました。');
     ok('E6. フギンをMuse Codeで起動する設定でも会話できる');
-  } finally { await t.end(); }
 
-  const bad = await setup({ env: { ANTHROPIC_API_KEY: 'bad-key' }, agents: { Claude: { type: 'claude_api' } } });
-  try {
-    assert.strictEqual(bad.o.agents.agents.find((a) => a.ai === 'Claude').via, 'app');
-    assert.ok(!bad.h.log().includes('bad-key'));
-    ok('E7. Claude APIのログインが無効なら起動先にせず、Claudeアプリの返事を待つ形になる');
-  } finally { await bad.end(); }
+    assert.deepStrictEqual([of('ムニン').ready, of('ムニン').launch, of('ムニン').via], [true, 'Museガジェット', undefined]);
+    const t0 = performance.now();
+    const { request_id: id } = await p.do('wk_chat_send', { unit_id: 'u_hakosuu', ai: 'ムニン', text: '相談です' });
+    const part = await p.until(() => p.partials.find((x) => x.request_id === id), '書きかけ'); await idle(p, id, 'ムニンの返答');
+    assert.ok(/偽ムニンが直接答えます/.test(p.of(id, 'text').at(-1).text) && part._t < p.of(id, 'text').at(-1)._t && !part.text.includes('作業層 '));
+    console.log(`      ムニン: 送信→書き始め ${Math.round(part._t - t0)}ms（偽のMuseが考える500msを含む）`);
+    await p.do('wk_chat_send', { request_id: id, ai: 'ムニン', text: '続きです' }); await p.until(() => p.of(id, 'text').length === 4, '続き'); await idle(p, id, '続き');
+    assert.ok(gadget.seen.at(-1).session_id === gadget.seen.at(-2).session_id && !/相談です/.test(gadget.seen.at(-1).message));
+    assert.ok(!t.board.posts.some((x) => x.id === id));
+    ok('E7. ムニンへ掲示板を通さず直接届き、書きながら返る。続きは同じ会話になる');
+
+    const { request_id: c } = await p.do('wk_chat_send', { unit_id: 'u_hakosuu', text: 'コードを作ってください' });
+    await p.until(() => p.of(c, 'text').at(-1)?.who === 'Antigravity', '直接の振り分け'); await idle(p, c, '振り分け後');
+    assert.ok(p.of(c, 'note').some((x) => /ムニンが Antigravity に振り分けました（コード制作）/.test(x.text)) && !p.of(c, 'text').some((x) => x.who === 'ムニン') && !t.board.posts.some((x) => x.id === c));
+    const { request_id: g } = await p.do('wk_chat_send', { unit_id: 'u_hakosuu', text: '相談したいです' });
+    await p.until(() => p.home[g] && p.home[g].assignee === 'Gemini' && p.home[g].status === '作業中', 'Geminiへ');
+    ok('E8. おまかせもムニンが直接振り分ける。コード制作の宣言が無い振り分けは断られ、直してから通る');
+
+    await p.do('wk_chat_send', { request_id: id, ai: 'ムニン', text: '送信カードテスト' }); await p.until(() => p.home[id].pending_gate, 'カード');
+    const { request_id: q } = await p.do('wk_chat_send', { unit_id: 'u_hakosuu', ai: 'ムニン', text: '無言テスト' }); await idle(p, q, '無言');
+    assert.ok(p.of(q, 'note').some((x) => /返答を受け取れませんでした/.test(x.text)));
+    const { request_id: z } = await p.do('wk_chat_send', { unit_id: 'u_hakosuu', ai: 'ムニン', text: '止める' }); await p.until(() => p.partials.find((x) => x.request_id === z), '開始');
+    await p.do('wk_chat_stop', { request_id: z }); await idle(p, z, '停止'); await sleep(300); assert.strictEqual(p.of(z, 'text').length, 1);
+    await w0(k, gadget);
+    ok('E9. ガジェットでも承認カード・停止ボタン・返答が無いときの表示が働く。待ち受けは残らない');
+
+    const check = (agents) => { const f = path.join(dir, 'c.json'); fs.writeFileSync(f, JSON.stringify({ api: 'http://x', agents })); return require('child_process').spawn(process.execPath, [path.join(__dirname, '../agent-server/server.mjs'), '--check', '--config', f, '--key', path.join(k.dir, 'key')]); };
+    const say = (agents) => new Promise((r) => { let s = ''; const c = check(agents); c.stdout.on('data', (d) => { s += d; }); c.on('close', () => r(s)); });
+    const gad = (socket, x) => ({ type: 'muse_gadget', socket, ...x });
+    assert.ok(/起動できます  ムニン → Museガジェット/.test(await say({ 'ムニン': gad(sock) })));
+    assert.ok(/起動できません  ムニン .*本人のアカウントで動いています/.test(await say({ 'ムニン': gad(own) })));
+    assert.ok(/起動できません  ムニン .*名前が設定と違います/.test(await say({ 'ムニン': gad(sock, { muse_name: '別のMuse' }) })));
+    assert.ok(/起動できません  フギン .*同じガジェット/.test(await say({ 'フギン': gad(sock), 'ムニン': gad(sock) })));
+    assert.ok(/起動できません  Grok .*フギンとムニンだけ/.test(await say({ Grok: gad(sock) })) && /起動できません  ムニン .*ソケットがありません/.test(await say({ 'ムニン': gad(path.join(dir, 'none')) })));
+    ok('E10. 本人のアカウントで動くガジェット・アカウントの取り違え・2席での共用は起動しない');
+  } finally { await t.end(); gadget.close(); mineOwn.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 }
+async function w0(h, gadget) { for (let i = 0; i < 40 && gadget.open.size; i++) await sleep(50); assert.strictEqual(gadget.open.size, 0, '残った接続' + h.log()); }
 
 (async () => {
   for (const [k, f] of [['a', groupA], ['b', groupB], ['c', groupC], ['d', groupD], ['e', groupE]]) if (!only || only === k) await f();

@@ -1,4 +1,4 @@
-// Agent Client Protocol（ACP v1）で話すCLI。Gemini CLI など。標準入出力で1行1メッセージのJSON-RPC。
+// Agent Client Protocol（ACP v1）で話すCLI。Antigravity CLI など。標準入出力で1行1メッセージのJSON-RPC。
 // 注意: 許可を求めるかどうかは相手のCLI次第。求められた操作だけをここで止められる。
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -62,10 +62,9 @@ export async function run(ctx, conf) {
   ctx.signal.addEventListener('abort', stop, { once: true });
   try {
     const init = await request('initialize', { protocolVersion: 1, clientInfo: { name: 'work-layer', version: '1' }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
-    // 名乗りで相手を確かめてから使う。Gemini席は、本物のGemini CLI（gemini-cli）と確かめられなければ何も送らない
+    // 名乗りで相手を確かめてから使う。Gemini CLIは個人プランの枠では動かないため、何も送らずに止める
     const who = String((init.agentInfo && init.agentInfo.name) || '');
-    if (ctx.run.ai === 'Gemini' && who !== 'gemini-cli') throw new Error(`起動先がGemini CLIだと確かめられないため止めました（名乗り: ${who || 'なし'}）。別の担当では代用していません`);
-    if (ctx.run.ai !== 'Gemini' && who === 'gemini-cli') throw new Error(`${ctx.run.ai} の起動先がGemini CLIだったため止めました。別の担当では代用していません`);
+    if (who === 'gemini-cli') throw new Error(`${ctx.run.ai} の起動先がGemini CLIだったため止めました。別の担当では代用していません`);
     const cap = init.agentCapabilities || {};
     const mcpServers = cap.mcpCapabilities && cap.mcpCapabilities.http ? [{ type: 'http', name: 'work', url: ctx.mcp.url, headers: [{ name: 'Authorization', value: ctx.mcp.authorization }] }] : [];
     let prompt = ctx.run.full, opened = null;
