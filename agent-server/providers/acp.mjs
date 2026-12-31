@@ -58,6 +58,8 @@ export async function run(ctx, conf) {
   let live = ctx.held;
   if (live && (live.dead || !ctx.run.session || live.session !== ctx.run.session)) { live.close(); live = null; }
   const reused = !!live;
+  // 残したプロセスでも、従量課金が後から有効になっていないかを発言のたびに確かめる
+  if (live && isGrok(conf)) try { await noPayg(live.request, () => usage(conf, ctx)); } catch (e) { live.close(); throw e; }
   try {
     live ||= await connect(ctx, conf);
     await turn(ctx, live, reused ? ctx.run.prompt : live.resumed ? ctx.run.prompt : ctx.run.full);
@@ -140,7 +142,11 @@ async function grokLogin(init, request, usageOf) {
   if ([...ids, String(init._meta.defaultAuthMethodId || '')].some((x) => /api[._-]?key/i.test(x))) throw new Error('Grok BuildにAPIキーが設定されているため止めました（料金がかかりえます）。~/.grok の設定から外してください');
   if (!ids.includes('cached_token')) throw new Error('Grok Buildにサインインしていません。PCで grok を1度起動してサインインしてください');
   await request('authenticate', { methodId: 'cached_token' });
-  // 従量課金（pay as you go）が無効と確かめられたときだけ使う。確かめられなければ何も送らない
+  await noPayg(request, usageOf);
+}
+
+/** 従量課金（pay as you go）が無効と確かめられたときだけ使う。確かめられなければ何も送らない */
+async function noPayg(request, usageOf) {
   const u = await usageOf();
   if (u && u.payAsYouGo && u.payAsYouGo.mode === 'disabled') return;
   const flags = [], walk = (v) => { if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { if (/^on_?demand_?enabled$/i.test(k)) flags.push(x); walk(x); } };

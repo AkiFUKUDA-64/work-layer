@@ -34,6 +34,8 @@ export class WorkLedger extends DurableObject {
       this.mailed = r;
       return r.value.items;
     });
+    // 以前に分かれた依頼は、起動した時点で1つにする（画面へは次の全体像で届く）
+    if (this.engine.tx(() => this.engine.chat.split().length)) this.engine.host((chat) => chat.unify());
     // 生存確認は Durable Object を起こさずに応答する
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }

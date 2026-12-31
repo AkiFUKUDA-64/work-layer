@@ -75,6 +75,45 @@ export class Chat {
     this.rules.wkWriteProgressFile_(st, r['単位id']);
   }
 
+  // ---------- 常に1つだけの単位 ----------
+  /** 2つ以上に分かれている依頼の組。AIが作業中の組は、終わってからまとめる */
+  split() {
+    const st = this.st();
+    return this.rules.WK_SINGLE_UNITS.map((u) => this.rules.wkReadRows_(st.ss, '依頼').filter((r) => r['単位id'] === u))
+      .filter((g) => g.length > 1 && !g.some((r) => this.runOf(r.id)));
+  }
+  /** 1つだけの単位なら、いま続けるべき依頼のid（まだ無ければ ''） */
+  only(unitId) {
+    const u = String(unitId || '').trim();
+    if (!this.rules.WK_SINGLE_UNITS.includes(u)) return '';
+    this.unify();
+    const g = this.rules.wkReadRows_(this.st().ss, '依頼').filter((r) => r['単位id'] === u);
+    return g.length ? ((g.find((r) => this.runOf(r.id)) || newest(g)).id) : '';
+  }
+  /** 分かれた依頼を、発言の時刻順に1つの会話へまとめる。元の行と文面は消さない */
+  unify() {
+    for (const g of this.split()) {
+      const main = newest(g), old = g.filter((r) => r.id !== main.id), st = this.st();
+      const all = g.flatMap((r) => (this.threads.has(r.id) ? this.messages(r.id) : [{ id: newId('m'), run_id: '', role: 'owner', kind: 'text', who: '本人', text: r['本文'], data: {}, at: r['作成'], seq: 0 }]))
+        .sort((a, b) => (this.rules.wkParseMs_(a.at) || 0) - (this.rules.wkParseMs_(b.at) || 0) || a.seq - b.seq);
+      const t = this.threads.get(main.id);
+      for (const r of g) this.db.run('DELETE FROM messages WHERE request_id = ?', r.id);
+      for (const { seq: _seq, ...m } of all) this.put({ ...m, request_id: main.id }); // 並び順の番号を振り直す
+      // 番号が変わるため、AIには次の回に会話の全体を渡し直す
+      this.saveThread(main.id, { ai: t ? t.ai : '', sessions: {}, allow: t ? t.allow : [] });
+      const map = this.rules.wkUnified_();
+      for (const [k, v] of Object.entries(map)) if (old.some((r) => r.id === v)) map[k] = main.id;
+      for (const r of old) {
+        this.rules.wkInvalidateApprovals_(st.ss, r.id, '1つにまとめた', HOST, '');
+        this.db.run('DELETE FROM threads WHERE request_id = ?', r.id);
+        this.threads.delete(r.id);
+        this.move(r, '完了', '本人', main.id + ' にまとめました', '作業層', main.id + ' にまとめた');
+        map[r.id] = main.id;
+      }
+      this.e.store.setProp('WORK_UNIFIED', JSON.stringify(map));
+    }
+  }
+
   /** 一覧に載せる会話の様子 */
   summary(reqId) {
     const t = this.threads.get(reqId);
@@ -111,7 +150,9 @@ export class Chat {
     if (text.length > OWNER_TEXT_MAX) this.fail('TOO_LARGE', `メッセージは${OWNER_TEXT_MAX}文字までです`);
     this.rules.wkAssertNoPiiForOwner_([text, ai]);
     if (this.rules.wkGetGlobalStop_().active) this.fail('GLOBAL_STOPPED', '全体停止中です。再開してから送ってください');
-    let id = String(p.request_id || '').trim();
+    const given = this.rules.wkUnifiedId_(String(p.request_id || '').trim());
+    let id = given || this.only(p.unit_id);
+    const joined = !given && !!id;
 
     if (!id) {
       const u = this.unit(p.unit_id);
@@ -138,11 +179,11 @@ export class Chat {
 
     const busy = !!this.runOf(id);
     const m = this.put({ request_id: id, role: 'owner', kind: 'text', who: '本人', text });
-    if (busy) return { request_id: id, message: m, queued: true };
+    if (busy) return { request_id: id, message: m, queued: true, joined };
     // 承認待ちの間に追記されたカードは無効にする（追記が承認の代わりになることはない）
     this.rules.wkInvalidateApprovals_(this.st().ss, id, '本人の追加メッセージ', '本人', '');
     this.handToAi(this.request(id), ai);
-    return { request_id: id, message: m };
+    return { request_id: id, message: m, joined };
   }
 
   handToAi(r, ai) {
@@ -223,6 +264,7 @@ export class Chat {
 
   /** 止めるべき実行を止め、始められる実行を始める。1つの操作が確定するたびに呼ぶ */
   settle(agents) {
+    this.unify();
     const now = this.e.now();
     for (const a of [...this.asks.values()]) if (now - this.rules.wkParseMs_(a.at) > ASK_TTL_MS) this.decideAsk(a, 'expired');
     const stopped = this.rules.wkGetGlobalStop_().active;
@@ -515,6 +557,12 @@ export class Chat {
   /** 見張り（本人への通知）用: 操作の許可待ち */
   pendingAsks() { return [...this.asks.values()].map((a) => ({ id: a.id, title: a.data.title, target: a.text })); }
   hostActor() { return HOST; }
+}
+
+/** 進んでいる依頼のうち一番新しいもの。無ければ、完了したうち一番新しいもの */
+function newest(rows) {
+  const open = rows.filter((r) => r['状態'] !== '完了');
+  return (open.length ? open : rows).reduce((a, b) => (String(b['作成']) >= String(a['作成']) ? b : a));
 }
 
 function toMessage(m) {

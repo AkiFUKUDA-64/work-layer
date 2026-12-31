@@ -322,7 +322,7 @@ async function groupC() {
 
     const gr = await go({ unit_id: 'u_aitips', ai: 'Grok', text: '相談です' }, 'Grok');
     assert.strictEqual(last(gr), 'Grokの返答です。'); await p.until(() => /^週の枠 残り58%・/.test(p.agents.agents.find((a) => a.ai === 'Grok').limits || ''), 'Grokの残量');
-    const stopped = async (ai, why) => { const x = await go({ unit_id: ai === 'Grok' ? 'u_aitips' : 'u_hakosuu', ai, text: '回数テスト' }, why); assert.ok(p.of(x, 'text').length === 1 && p.of(x, 'note').some((m) => m.text.includes(why)), JSON.stringify(p.of(x))); };
+    const stopped = async (ai, why) => { const x = await go({ unit_id: ai === 'Grok' ? 'u_aitips' : 'u_hakosuu', ai, text: '回数テスト' }, why); assert.ok(p.of(x, 'text').at(-1).text === '回数テスト' && p.of(x, 'note').some((m) => m.text.includes(why)), JSON.stringify(p.of(x))); };
     const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(k.dir, f)), { recursive: true }); fs.writeFileSync(path.join(k.dir, f), t); };
     put('grok-payg', ''); await stopped('Grok', '従量課金'); put('grok-signed-out', ''); await stopped('Grok', 'サインインしていません');
     put('.grok/config.toml', '[ui]\npermission_mode = "always-approve"\n'); await stopped('Grok', '許可を尋ねない設定'); put('.grok/config.toml', 'api_key = "x"\n'); await stopped('Grok', 'APIキー');

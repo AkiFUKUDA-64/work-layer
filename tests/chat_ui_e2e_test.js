@@ -140,6 +140,15 @@ const SHOT = process.env.SHOT_DIR;
     assert.ok(await b.js(`document.getElementById('memView').hidden && !document.getElementById('chatView').hidden`));
     ok('7c. 記憶: 共有の強さが線と表で出て、索引から本文を読める。会話を選ぶと戻る');
 
+    const tips = () => b.js(`[...document.querySelectorAll('.row')].filter((x) => /AI活用カード/.test(x.innerText)).length`);
+    await fresh('u_aitips'); await say('【架空】1通目'); await b.until(`document.getElementById('headName').textContent === 'AI活用カード'`, 10000, '題名');
+    await b.js(`document.getElementById('newBtn').click(); (() => { const i = document.getElementById('input'); i.value = '書きかけ'; const s = document.getElementById('unitSel'); s.value = 'u_aitips'; s.dispatchEvent(new Event('change')); })()`);
+    await b.until(`document.querySelectorAll('.mine').length === 1 && document.getElementById('headName').textContent === 'AI活用カード'`, 10000, '今ある会話へ移る');
+    assert.strictEqual(await b.js(`document.getElementById('input').value`), '書きかけ');
+    await say('【架空】2通目'); await b.until(`document.querySelectorAll('.mine').length === 2`, 10000, '同じ会話に続く');
+    await new Promise((r) => setTimeout(r, 300)); assert.strictEqual(await tips(), 1); await shot('12_AI活用カード');
+    ok('7d. AI活用カードは「新しい会話」から何度送っても1つだけ。書きかけの文章も引き継ぐ');
+
     await b.js(`window.confirm = () => true; document.getElementById('stopAll').click()`);
     await b.until(`/すべて停止中/.test(document.getElementById('banner').innerText)`);
     await b.js(`document.querySelector('#banner button').click()`); await b.until(`document.getElementById('banner').hidden`);

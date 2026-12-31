@@ -157,7 +157,7 @@ check('GAS版とWorker版で同じ操作をすると、画面データが一致�
   const g = gasHarness()('2026-12-31T10:00:00+09:00'), w = makeWorkHarness('2026-12-31T10:00:00+09:00');
   seed(g); seed(w);
   // 番号・指紋は毎回変わるので伏せる。Drive のURLと、Worker版で増えた項目は比較から除く
-  const norm = (o) => JSON.parse(JSON.stringify(o, (k, v) => (['progress_url', 'last_event', 'ai_received', 'stream_seq', 'hash'].includes(k) ? undefined : v))
+  const norm = (o) => JSON.parse(JSON.stringify(o, (k, v) => (['progress_url', 'last_event', 'ai_received', 'stream_seq', 'single', 'hash'].includes(k) ? undefined : v))
     .replace(/(REQ|APR)-\d+-[0-9A-F]+/g, '$1').replace(/"'(=|-)/g, '"$1'));
   // 同時刻のものは元の並び順のまま比較する
   for (const [a, p] of [['wk_home'], ['wk_unit', { unit_id: 'u_lms' }], ['wk_unit', { unit_id: 'u_textbook' }], ['wk_records'], ['wk_graph']]) {
@@ -286,6 +286,67 @@ check('見張り: 専用の鍵で全体を見られ、知らせ終えた記録�
     const r = h.execute({ action: a, ai: '見張り', wkey: WK, params: {} }).response;
     assert.ok(!r || r.ok === false, a);
   }
+});
+
+check('AI活用カードは常に1つ: どの入口から何度送っても、AIの作業中でも、完了後でも、同じ1つに続く', () => {
+  const h = makeWorkHarness();
+  h.ctx.wkInit();
+  const U = 'u_aitips', cards = () => h.engine.snapshot().home.requests.filter((r) => r.unit_id === U);
+  const send = (p) => { const r = cmd(h, 'wk_chat_send', p).response; assert.ok(r.ok, JSON.stringify(r)); h.advanceMin(1); return r.data; };
+  const a = send({ unit_id: U, text: '【架空】1通目' });
+  assert.strictEqual(a.joined, undefined);
+  const b = send({ unit_id: U, text: '【架空】2通目' });
+  assert.deepStrictEqual([b.request_id, b.joined], [a.request_id, true]);
+  const c = cmd(h, 'wk_submit', { unit_id: U, body: '【架空】以前の画面から3通目' }).response.data;
+  assert.strictEqual(c.request.id, a.request_id);
+  assert.ok(cmd(h, 'wk_done', { request_id: a.request_id }).response.ok);
+  assert.strictEqual(cards()[0].status, '完了');
+  assert.strictEqual(send({ unit_id: U, ai: 'Gemini', text: '【架空】完了後の4通目' }).request_id, a.request_id);
+  assert.deepStrictEqual(cards().map((r) => [r.id, r.status, r.assignee]), [[a.request_id, '作業中', 'Gemini']]);
+  h.engine.host((x) => x.settle([{ ai: 'Gemini', ready: true }]));
+  assert.strictEqual(send({ unit_id: U, text: '【架空】作業中の5通目' }).queued, true);
+  assert.strictEqual(cards().length, 1);
+  const texts = cmd(h, 'wk_chat_open', { request_id: a.request_id }).response.data.messages.filter((m) => m.role === 'owner').map((m) => m.text.match(/(\d)通目/)[1]);
+  assert.deepStrictEqual(texts, ['1', '2', '3', '4', '5']);
+  assert.ok(h.engine.snapshot().home.units.find((u) => u.id === U).single);
+  const x = send({ unit_id: 'u_hakosuu', text: '【架空】A' }), y = send({ unit_id: 'u_hakosuu', text: '【架空】B' });
+  assert.notStrictEqual(x.request_id, y.request_id, 'ほかの単位は今までどおり');
+});
+
+check('以前に分かれたAI活用カードは、文面を欠かさず時刻順に1つへまとまり、古い番号でも続けられる', () => {
+  const h = makeWorkHarness();
+  h.ctx.wkInit();
+  const U = 'u_aitips', single = h.engine.rules.WK_SINGLE_UNITS, keep = single.splice(0);
+  const ids = [];
+  ids.push(cmd(h, 'wk_submit', { unit_id: U, body: '【架空】1' }).response.data.request.id); h.advanceMin(1);
+  ids.push(cmd(h, 'wk_chat_send', { unit_id: U, text: '【架空】2' }).response.data.request_id); h.advanceMin(1);
+  ids.push(cmd(h, 'wk_submit', { unit_id: U, body: '【架空】3' }).response.data.request.id); h.advanceMin(1);
+  cmd(h, 'wk_chat_send', { request_id: ids[1], text: '【架空】4' }); h.advanceMin(1);
+  ids.push(cmd(h, 'wk_submit', { unit_id: U, body: '【架空】5' }).response.data.request.id);
+  cmd(h, 'wk_assign', { request_id: ids[3], assignee: 'ムニン' });
+  const other = cmd(h, 'wk_submit', { unit_id: 'u_ikkatsu', body: '【架空】別の単位' }).response.data.request.id;
+  const gate = h.ai('ムニン', 'wk_gate', { request_id: ids[0], kind: 'send', target: 't', what_changes: 'c', audit_result: 'a', rollback: 'r', content: 'x' });
+  single.push(...keep);
+  assert.strictEqual(h.engine.snapshot().home.requests.length, 5);
+  const before = h.engine.exportLedger().sheets['依頼'].map((r) => [r[0], r[2]]);
+  const r = h.engine.host((c) => c.settle([]));
+  assert.ok(r.value === undefined || r.value.ok !== false, JSON.stringify(r.value));
+  assert.deepStrictEqual([...r.frame.home.removed_requests].sort(), ids.slice(0, 3).sort());
+  const home = h.engine.snapshot().home, main = home.requests.filter((x) => x.unit_id === U);
+  assert.deepStrictEqual(main.map((x) => [x.id, x.status, x.assignee]), [[ids[3], '作業中', 'ムニン']], '一番新しい依頼の状態と担当を引き継ぐ');
+  assert.ok(home.requests.some((x) => x.id === other));
+  if (gate.ok) assert.strictEqual(home.pending_gates.length, 0, 'まとめた依頼の承認は無効');
+  const open = (id) => cmd(h, 'wk_chat_open', { request_id: id }).response.data;
+  assert.deepStrictEqual(open(ids[3]).messages.filter((m) => m.role === 'owner').map((m) => m.text), ['【架空】1', '【架空】2', '【架空】3', '【架空】4', '【架空】5']);
+  assert.strictEqual(open(ids[0]).request_id, ids[3]);
+  assert.strictEqual(h.engine.unitDetail(U, '').requests.length, 1);
+  assert.strictEqual(cmd(h, 'wk_records', {}).response.data.requests.filter((x) => x.unit_id === U).length, 0);
+  const inbox = h.ai('ムニン', 'wk_next', {}).data.items.filter((x) => x.unit_name === 'AI活用カード');
+  assert.strictEqual(inbox.length, 1); assert.ok(['1', '2', '3', '4', '5'].every((n) => inbox[0].body.includes('【架空】' + n)));
+  assert.ok(h.ai('ムニン', 'wk_progress', { request_id: ids[0], text: '古い番号からの報告' }).ok);
+  assert.strictEqual(cmd(h, 'wk_chat_send', { request_id: ids[1], text: '【架空】6' }).response.data.request_id, ids[3]);
+  assert.deepStrictEqual(h.engine.exportLedger().sheets['依頼'].map((x) => [x[0], x[2]]), before, '台帳の行と本文は1つも消えない');
+  assert.strictEqual(h.engine.host((c) => c.unify()).frame, null, '2回目は何もしない');
 });
 
 console.log('\n全 ' + pass + ' 件のCloudflare版エンジン試験に合格しました');
