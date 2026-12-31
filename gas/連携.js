@@ -46,7 +46,10 @@ function wkBridgeCall_(bridgeAction, params) {
   return { connected: true, ok: true, data: parsed.data };
 }
 
-/** 機械層稼働データ（ops_view）を管理APIから読み取り専用で取得 */
+/**
+ * 機械層稼働データを管理APIから書き込みなしの最小読み取り専用で取得。
+ * （管理API側は ACTIONS.ops_view ではなく wkBridgeReadOpsView_() で ops_ledger.json / ops_observed.json を直接読み、OPS_VIEW_COUNTS 等へ一切書き込まない）
+ */
 function wkBridgeOps(params) {
   var cfg = wkBridgeConfig_();
   if (!cfg) return { connected: false, ops: null, reason: '管理API未連携' };

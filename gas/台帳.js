@@ -191,6 +191,7 @@ function wkRegisterUnit(params) {
       name: String((params && params.name) || '').trim(),
       assignees: wkParseAssignees_(params && params.assignees)
     };
+    wkAssertNoPiiForOwner_([u.id, u.name]);
     var assignees = wkValidateUnit_(u);
     var existing = wkFindById_(st.ss, '単位', u.id);
     if (existing) throw wkErr_('DUPLICATE_UNIT', '既に同じ単位idが存在します: ' + u.id);

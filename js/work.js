@@ -150,7 +150,9 @@
 
   function activePendingGates() {
     var gates = (state.home && state.home.pending_gates) || [];
-    return gates.filter(function (g) { return g && g.status === '待ち' && !isGateExpired(g); });
+    return gates.filter(function (g) {
+      return g && g.status === '待ち' && !isGateExpired(g) && !g.tampered && g.integrity_ok !== false;
+    });
   }
 
   function totalPendingApprovals() {
@@ -483,22 +485,32 @@
     return h + '</div>';
   }
 
+  function isGateTampered(g) {
+    return !!(g && (g.tampered === true || g.integrity_ok === false));
+  }
+
   function gateCardHtml(g, withComment) {
     var kindLbl = GATE_LABEL[g.kind] || g.kind;
     var expired = isGateExpired(g);
+    var tampered = isGateTampered(g);
     var noContent = g.has_content === false;
-    var h = '<div class="wk-decision-box ' + (expired ? 'wk-dec-expired' : 'wk-dec-need') + ' wk-ap-item" data-gate-id="' + esc(g.id) + '">' +
+    var boxCls = tampered ? 'wk-dec-stop' : (expired ? 'wk-dec-expired' : 'wk-dec-need');
+    var h = '<div class="wk-decision-box ' + boxCls + ' wk-ap-item" data-gate-id="' + esc(g.id) + '">' +
       '<div class="wk-dec-prompt">' +
-        (expired ? '<span class="wk-badge wk-st-stalled" style="margin-right:6px">期限切れ</span>' : '') +
+        (tampered ? '<span class="wk-badge wk-st-stop" style="margin-right:6px">改ざん検知・無効</span>' : '') +
+        (!tampered && expired ? '<span class="wk-badge wk-st-stalled" style="margin-right:6px">期限切れ</span>' : '') +
         (noContent ? '<span class="wk-badge wk-st-stalled" style="margin-right:6px">中身なし</span>' : '') +
-        '「' + esc(g.target) + '」の' + esc(kindLbl) + 'を承認しますか？</div>' +
+        '「' + esc(g.target) + '」の' + esc(kindLbl) + (tampered ? 'は改ざん検知のため無効です' : 'を承認しますか？') + '</div>' +
       '<ul class="wk-dec-reasons">' +
         '<li><b>何が変わるか：</b>' + esc(g.what_changes) + '</li>' +
         '<li><b>監査結果：</b>' + esc(g.audit_result) + '</li>' +
         '<li><b>戻し方：</b>' + esc(g.rollback) + '</li>' +
       '</ul>' +
       '<div class="wk-dec-meta">ID: ' + esc(g.id) + ' ・ hash: <code>' + esc(String(g.hash || '').slice(0, 12)) + '</code> ・ 期限: ' + esc(fmtDt(g.expires_at)) + (noContent ? ' ・ <b>中身未添付</b>' : '') + '</div>';
-    if (expired) {
+    if (tampered) {
+      h += '<div class="wk-expired-note">' + esc(g.tamper_error || '内容変更を検知したため承認・実行できません。「再作業へ戻す」かAIからの再発行で再開してください。') + '</div>' +
+        '<div class="wk-dec-btns"><button type="button" class="wk-btn wk-btn-secondary wk-btn-sm" data-reopen-rid="' + esc(g.request_id) + '">再作業へ戻す</button></div>';
+    } else if (expired) {
       h += '<div class="wk-expired-note">有効期限（24時間）を過ぎたため承認できません。「再作業へ戻す」か、AIからの再発行で再開できます。</div>' +
         '<div class="wk-dec-btns"><button type="button" class="wk-btn wk-btn-secondary wk-btn-sm" data-reopen-rid="' + esc(g.request_id) + '">再作業へ戻す</button></div>';
     } else {
@@ -517,12 +529,18 @@
   // 右ペインの固定トップ：判断が必要なら「判断を求める一文 → 根拠3行 → 承認/修正/却下」、不要なら「次の一手」
   function decisionBlockHtml(req, unit) {
     var gates = (req && req.gates) || [];
-    var activePendingList = gates.filter(function (g) { return g && g.status === '待ち' && !isGateExpired(g); });
+    var activePendingList = gates.filter(function (g) {
+      return g && g.status === '待ち' && !isGateExpired(g) && !isGateTampered(g);
+    });
     var pendingGate = activePendingList.length ? activePendingList[activePendingList.length - 1] : null;
     var approvedNonDeployList = gates.filter(function (g) {
-      return g && g.status === '承認済み' && g.kind !== 'deploy' && !g.used_at && !isGateExpired(g);
+      return g && g.status === '承認済み' && g.kind !== 'deploy' && !g.used_at && !isGateExpired(g) && !isGateTampered(g);
     });
     var approvedNonDeploy = approvedNonDeployList.length ? approvedNonDeployList[approvedNonDeployList.length - 1] : null;
+    var tamperedActiveList = gates.filter(function (g) {
+      return g && (g.status === '待ち' || (g.status === '承認済み' && !g.used_at)) && isGateTampered(g);
+    });
+    var tamperedActive = tamperedActiveList.length ? tamperedActiveList[tamperedActiveList.length - 1] : null;
 
     if (pendingGate) {
       return '<div id="wkDecisionBox">' + gateCardHtml(pendingGate, true) + '</div>';
@@ -537,7 +555,23 @@
           '<li><b>戻し方：</b>' + esc(approvedNonDeploy.rollback) + '</li>' +
         '</ul>' +
         '<div class="wk-dec-btns">' +
-          '<button type="button" class="wk-btn wk-btn-primary" id="wkDoneBtn" data-aid="' + esc(approvedNonDeploy.id) + '" data-rid="' + esc(req.id) + '">実行済みにする</button>' +
+          '<button type="button" class="wk-btn wk-btn-primary" id="wkDoneBtn" data-aid="' + esc(approvedNonDeploy.id) + '" data-rid="' + esc(req.id) + '" data-hash="' + esc(approvedNonDeploy.hash || '') + '">実行済みにする</button>' +
+        '</div>' +
+      '</div>';
+    }
+
+    if (tamperedActive) {
+      return '<div class="wk-decision-box wk-dec-stop" id="wkDecisionBox">' +
+        '<div class="wk-dec-prompt">' +
+          '<span class="wk-badge wk-st-stop" style="margin-right:6px">改ざん検知・無効</span>' +
+          '承認カード「' + esc(tamperedActive.target) + '」（' + esc(GATE_LABEL[tamperedActive.kind] || tamperedActive.kind) + '）は内容変更を検知したため停止しました</div>' +
+        '<ul class="wk-dec-reasons">' +
+          '<li><b>理由：</b>' + esc(tamperedActive.tamper_error || '承認後にカード項目または依頼本文が変更されました') + '</li>' +
+          '<li><b>対象：</b>' + esc(tamperedActive.target) + '（ID: ' + esc(tamperedActive.id) + '）</li>' +
+          '<li><b>再開方法：</b>「再作業へ戻す」を押すか、担当AI・フギンが承認カードを再発行してください。</li>' +
+        '</ul>' +
+        '<div class="wk-dec-btns">' +
+          '<button type="button" class="wk-btn wk-btn-secondary" data-reopen-rid="' + esc(req.id) + '">再作業へ戻す</button>' +
         '</div>' +
       '</div>';
     }
@@ -558,15 +592,15 @@
       // 最新カードと本人確認待ちフラグで判断（使用済みカードや過去の期限切れ・無効カードで完了ボタンを消さない）
       var latestGate = gates.length ? gates[gates.length - 1] : null;
       var latestBad = !req.owner_confirm_waiting && latestGate &&
-        (latestGate.status === '無効' || latestGate.status === '期限切れ' || isGateExpired(latestGate));
+        (latestGate.status === '無効' || latestGate.status === '期限切れ' || isGateExpired(latestGate) || isGateTampered(latestGate));
       if (latestBad) {
         if (latestGate.status === '待ち') {
           return '<div id="wkDecisionBox">' + gateCardHtml(latestGate, true) + '</div>';
         }
-        var isInv = latestGate.status === '無効';
-        return '<div class="wk-decision-box wk-dec-expired" id="wkDecisionBox">' +
+        var isInv = latestGate.status === '無効' || isGateTampered(latestGate);
+        return '<div class="wk-decision-box ' + (isInv ? 'wk-dec-stop' : 'wk-dec-expired') + '" id="wkDecisionBox">' +
           '<div class="wk-dec-prompt">' +
-            '<span class="wk-badge wk-st-stalled" style="margin-right:6px">' + (isInv ? '無効' : '期限切れ') + '</span>' +
+            '<span class="wk-badge ' + (isInv ? 'wk-st-stop' : 'wk-st-stalled') + '" style="margin-right:6px">' + (isInv ? '無効' : '期限切れ') + '</span>' +
             '承認カード「' + esc(latestGate.target) + '」は' + (isInv ? '内容変更検知等により無効になりました' : '有効期限切れです') + '。再作業へ戻しますか？</div>' +
           '<ul class="wk-dec-reasons">' +
             '<li><b>対象：</b>' + esc(latestGate.target) + '（' + esc(GATE_LABEL[latestGate.kind] || latestGate.kind) + '）</li>' +
@@ -782,8 +816,18 @@
     if (waitDone.length) {
       h += '<div class="wk-sub-h">承認済み・本人実行待ち（' + waitDone.length + '件）</div>';
       waitDone.forEach(function (g) {
-        h += '<div class="wk-ap-row"><div><b>' + esc(g.kind_label) + '：' + esc(g.target) + '</b><div class="muted small">' + esc(g.what_changes) + '</div></div>' +
-          '<button type="button" class="wk-btn wk-btn-primary wk-btn-sm" data-done-aid="' + esc(g.id) + '" data-done-rid="' + esc(g.request_id) + '">済みにする</button></div>';
+        var tampered = isGateTampered(g);
+        var expired = isGateExpired(g);
+        if (tampered) {
+          h += '<div class="wk-ap-row"><div><span class="wk-badge wk-st-stop" style="margin-right:6px">改ざん検知・無効</span><b>' + esc(g.kind_label) + '：' + esc(g.target) + '</b><div class="muted small">' + esc(g.tamper_error || '承認後に内容が変更されたため完了できません') + '</div></div>' +
+            '<button type="button" class="wk-btn wk-btn-secondary wk-btn-sm" data-reopen-rid="' + esc(g.request_id) + '">再作業へ戻す</button></div>';
+        } else if (expired) {
+          h += '<div class="wk-ap-row"><div><span class="wk-badge wk-st-stalled" style="margin-right:6px">期限切れ</span><b>' + esc(g.kind_label) + '：' + esc(g.target) + '</b><div class="muted small">有効期限（24時間）超過のため完了できません</div></div>' +
+            '<button type="button" class="wk-btn wk-btn-secondary wk-btn-sm" data-reopen-rid="' + esc(g.request_id) + '">再作業へ戻す</button></div>';
+        } else {
+          h += '<div class="wk-ap-row"><div><b>' + esc(g.kind_label) + '：' + esc(g.target) + '</b><div class="muted small">' + esc(g.what_changes) + '</div></div>' +
+            '<button type="button" class="wk-btn wk-btn-primary wk-btn-sm" data-done-aid="' + esc(g.id) + '" data-done-rid="' + esc(g.request_id) + '" data-done-hash="' + esc(g.hash || '') + '">済みにする</button></div>';
+        }
       });
     }
     h += '</section>';
@@ -1048,7 +1092,9 @@
 
     if ($('wkDoneBtn')) $('wkDoneBtn').onclick = function () {
       var b = $('wkDoneBtn');
-      runAction(function () { return window.api('wk_done', { approval_id: b.dataset.aid, request_id: b.dataset.rid }); }, '実行済みとして完了しました');
+      runAction(function () {
+        return window.api('wk_done', { approval_id: b.dataset.aid, request_id: b.dataset.rid, hash: b.dataset.hash || '' });
+      }, '実行済みとして完了しました');
     };
     if ($('wkOwnerConfirmDoneBtn')) $('wkOwnerConfirmDoneBtn').onclick = function () {
       var b = $('wkOwnerConfirmDoneBtn');
@@ -1056,7 +1102,9 @@
     };
     root.querySelectorAll('[data-done-aid]').forEach(function (btn) {
       btn.onclick = function () {
-        runAction(function () { return window.api('wk_done', { approval_id: btn.dataset.doneAid, request_id: btn.dataset.doneRid }); }, '実行済みとして完了しました');
+        runAction(function () {
+          return window.api('wk_done', { approval_id: btn.dataset.doneAid, request_id: btn.dataset.doneRid, hash: btn.dataset.doneHash || '' });
+        }, '実行済みとして完了しました');
       };
     });
 

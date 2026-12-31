@@ -42,7 +42,7 @@
 ### 許可する連携アクション（3種に厳格限定）
 | アクション | 方向・権限 | 管理API側の処理 | 用途 |
 |---|---|---|---|
-| `bridge_ops_view` | **読み取り専用** | 既存の `opsView_()`（または `ACTIONS.ops_view`）をそのまま返す | 作業層上部の「停止中の機械件数」表示 |
+| `bridge_ops_view` | **完全読み取り専用（書込ゼロ）** | `wkBridgeReadOpsView_()` で `ops_ledger.json` と `ops_observed.json` を直接読む（`OPS_VIEW_COUNTS` やキャッシュへの書き込みを一切行わない） | 作業層上部の「停止中の機械件数」表示 |
 | `bridge_rules` | **読み取り専用** | 既存の `inbox()` 結果から `rules` 配列のみ抽出して返す（X投稿等は渡さない） | 作業層承認箱の「管理連携：ルール提案承認」一覧 |
 | `bridge_rule_decide` | **既存処理への委譲のみ** | 既存の `ruleProposalDecide(params)` を中身変更なしで呼ぶ | 作業層承認箱からのルール提案 承認／却下 |
 
@@ -50,6 +50,7 @@
 - 作業層API側（`gas/連携.js`）は `wk_bridge_ops` / `wk_bridge_rules` / `wk_bridge_rule_decide` を **本人ログイン済みセッションのみ許可**し、AI鍵（`WORK_KEY_*`）からの呼び出しは `gas/認証.js` で必ず拒否する。
 - 本人セッション鍵は `WORK_SESSIONS` に **SHA-256 ハッシュのみ**を保存し、平文のセッション鍵は保存しない（緊急時は引数なし関数 `wkRevokeAllSessions` で全セッションを即時失効可能）。
 - 管理API側は `body.bridge_key` を定数時間比較（SHA-256＋XOR）で検証し、上記3アクション以外はすべて拒否する（成績・メモ・会議・その他データには一切アクセス不可）。
+- `bridge_ops_view` は `ACTIONS.ops_view({})`（`OPS_VIEW_COUNTS` への書き込み副作用あり）を呼ばず、Drive から `ops_ledger.json` と `ops_observed.json` の最小項目だけを読み取り専用で返す。
 - 作業層API側で `KANRI_API_URL` / `KANRI_BRIDGE_KEY` が未設定でも、作業層単体（依頼・承認ゲート・停止・記憶グラフ・進捗更新）はエラーなく完全に動作する。
 
 ### 連携鍵の発行・ローテーション・失効手順
@@ -64,7 +65,7 @@
    - 管理APIのスクリプトプロパティ `WORK_BRIDGE_KEY` を削除（これで管理側入口が即座に完全遮断される）。
    - 作業層APIエディタで `wkRevokeBridgeKey` を1回実行（`KANRI_BRIDGE_KEY` を削除し、画面が安全に「管理API未連携」状態へ戻る）。
 
-### 管理API側の最小追記コード（`API.js` の `doPost` 先頭・約25行のみ）
+### 管理API側の最小追記コード（`API.js` に追記・書き込みゼロの読み取り＋3アクション限定）
 
 ```js
 // --- 作業層API からの最小連携入口（bridge_key 認証・3アクション限定） ---
@@ -76,6 +77,35 @@ function wkBridgeEq_(a, b) {
   return d === 0;
 }
 
+// 書き込み一切なしの最小読み取り（OPS_VIEW_COUNTS・CacheService・シート・Drive へ一切書かない）
+function wkBridgeReadJsonFile_(name) {
+  var root = (typeof AI_FOLDER_ID !== 'undefined' && AI_FOLDER_ID)
+    ? DriveApp.getFolderById(AI_FOLDER_ID)
+    : DriveApp.getFoldersByName('AI管理').next();
+  var it = root.getFilesByName(name);
+  if (!it.hasNext()) return null;
+  try { return JSON.parse(it.next().getBlob().getDataAsString('UTF-8')); } catch (e) { return null; }
+}
+
+function wkBridgeReadOpsView_() {
+  var lg = wkBridgeReadJsonFile_('ops_ledger.json') || {};
+  var obs = wkBridgeReadJsonFile_('ops_observed.json');
+  var runs = (obs && obs.runs && typeof obs.runs === 'object') ? obs.runs : {};
+  var projects = Array.isArray(lg.projects) ? lg.projects : [];
+  return {
+    ledger: { rev: lg.rev || 0 },
+    settings: lg.settings || {},
+    observed: obs || null,
+    items: projects.map(function (p) {
+      return {
+        project: p,
+        observed: (p && p.id && runs[p.id]) ? runs[p.id] : null,
+        state: null
+      };
+    })
+  };
+}
+
 // doPost 内、var sess = authCheck_(body.key); の直前に追記:
 if (typeof body.bridge_key === 'string' && body.bridge_key) {
   var expectedBridge = PropertiesService.getScriptProperties().getProperty('WORK_BRIDGE_KEY') || '';
@@ -83,7 +113,7 @@ if (typeof body.bridge_key === 'string' && body.bridge_key) {
     return json_({ ok: false, error: 'invalid bridge_key' });
   }
   if (body.action === 'bridge_ops_view') {
-    return json_({ ok: true, data: ACTIONS.ops_view({}) });
+    return json_({ ok: true, data: wkBridgeReadOpsView_() });
   }
   if (body.action === 'bridge_rules') {
     var ib = ACTIONS.inbox({});

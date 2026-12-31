@@ -37,9 +37,17 @@ function wkNotifyDiscord_(line, channel) {
     if (!url || !/^https:\/\//.test(url)) return false;
     var prefix = String(props.getProperty(WK_PROP_DISCORD_PREFIX) || '').trim();
     var raw = (prefix ? (prefix + ' ') : '') + String(line || '');
-    var clean = raw.replace(/[\r\n]+/g, ' ').slice(0, 180);
-    if (wkDetectPii_(clean)) {
-      clean = (prefix ? (prefix + ' ') : '') + '【作業層・通知遮断】個人情報検知のため通知本文を伏せました（画面で確認してください）';
+    var fullClean = raw.replace(/[\r\n]+/g, ' ');
+    var redacted = (prefix ? (prefix + ' ') : '') + '【作業層・通知遮断】個人情報検知のため通知本文を伏せました（画面で確認してください）';
+    // 境界またぎ漏えい防止のため、180文字切り詰め前に全文を PII 検査する
+    var clean;
+    if (wkDetectPii_(fullClean)) {
+      clean = redacted;
+    } else {
+      clean = fullClean.slice(0, 180);
+      if (wkDetectPii_(clean)) {
+        clean = redacted;
+      }
     }
     UrlFetchApp.fetch(url, {
       method: 'post',
@@ -135,6 +143,24 @@ function wkSafeEventId_(val, fallback) {
   if (!s) return fallback || '';
   if (wkDetectPii_(s) || !/^[A-Za-z0-9_-]{1,48}$/.test(s)) return '[REDACTED]';
   return s;
+}
+
+/**
+ * 本人入力の保存前PII検査。
+ * 依頼本文・次の一手・コメント・停止理由・単位名などに個人情報が含まれる場合は、
+ * 台帳・Drive進捗ファイル・AI受け箱（wk_next）・Discordへ渡る前に拒否する。
+ */
+function wkAssertNoPiiForOwner_(texts) {
+  var joined = (texts || []).map(function (x) {
+    return typeof x === 'string' ? x : JSON.stringify(x == null ? '' : x);
+  }).join('\n');
+  var hit = wkDetectPii_(joined);
+  if (hit) {
+    throw wkErr_(
+      'PII_DETECTED',
+      '個人情報（' + hit + '）が含まれているため保存できません。Drive・AI・通知へ渡る欄には個人情報を入力しないでください'
+    );
+  }
 }
 
 /**

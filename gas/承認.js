@@ -126,7 +126,7 @@ function wkVerifyGateIntegrity_(ss, gateRow, claimParams, requireOwnerProof) {
   return { ok: true, meta: meta };
 }
 
-/** 依頼に有効な（未期限切れの待ち／未使用の承認済み）承認カードが存在するか判定 */
+/** 依頼に有効な（未期限切れかつ改ざんされていない待ち／未使用の承認済み）承認カードが存在するか判定 */
 function wkHasActiveGate_(ss, reqId) {
   var gates = wkReadRows_(ss, '承認').filter(function (g) { return g['依頼id'] === String(reqId); });
   var nowMs = wkNowMs_();
@@ -134,13 +134,17 @@ function wkHasActiveGate_(ss, reqId) {
     var g = gates[i];
     var expMs = wkParseMs_(g['期限']);
     var isExp = !isNaN(expMs) && nowMs > expMs;
-    if (g['状態'] === '待ち' && !isExp) return true;
-    if (g['状態'] === '承認済み' && !g['使用時刻'] && !isExp) return true;
+    if (g['状態'] === '待ち' && !isExp) {
+      if (wkVerifyGateIntegrity_(ss, g, null, false).ok) return true;
+    }
+    if (g['状態'] === '承認済み' && !g['使用時刻'] && !isExp) {
+      if (wkVerifyGateIntegrity_(ss, g, null, true).ok) return true;
+    }
   }
   return false;
 }
 
-/** あなた待ち依頼に紐づく承認カードがすべて期限切れまたは無効（有効な待ち・承認済みが無い）か判定 */
+/** あなた待ち依頼に紐づく承認カードがすべて期限切れまたは無効・改ざん検知（有効な待ち・承認済みが無い）か判定 */
 function wkHasOnlyExpiredGate_(ss, reqId) {
   var gates = wkReadRows_(ss, '承認').filter(function (g) { return g['依頼id'] === String(reqId); });
   if (!gates.length) return false;
@@ -150,9 +154,17 @@ function wkHasOnlyExpiredGate_(ss, reqId) {
     var g = gates[i];
     var expMs = wkParseMs_(g['期限']);
     var isExp = !isNaN(expMs) && nowMs > expMs;
-    if (g['状態'] === '待ち' && !isExp) return false;
-    if (g['状態'] === '承認済み' && !g['使用時刻'] && !isExp) return false;
-    if (g['状態'] === '期限切れ' || g['状態'] === '無効' || ((g['状態'] === '待ち' || g['状態'] === '承認済み') && isExp)) {
+    if (g['状態'] === '待ち' && !isExp) {
+      if (wkVerifyGateIntegrity_(ss, g, null, false).ok) return false;
+      sawRecoverable = true;
+      continue;
+    }
+    if (g['状態'] === '承認済み' && !g['使用時刻'] && !isExp) {
+      if (wkVerifyGateIntegrity_(ss, g, null, true).ok) return false;
+      sawRecoverable = true;
+      continue;
+    }
+    if (g['状態'] === '期限切れ' || g['状態'] === '無効' || ((g['状態'] === '待ち' || (g['状態'] === '承認済み' && !g['使用時刻'])) && isExp)) {
       sawRecoverable = true;
     }
   }
@@ -166,7 +178,7 @@ function wkMarkExpiredGatesForReq_(ss, reqId) {
     var g = gates[i];
     if (g['依頼id'] !== String(reqId)) continue;
     var expMs = wkParseMs_(g['期限']);
-    if ((g['状態'] === '待ち' || g['状態'] === '承認済み') && !isNaN(expMs) && nowMs > expMs) {
+    if ((g['状態'] === '待ち' || (g['状態'] === '承認済み' && !g['使用時刻'])) && !isNaN(expMs) && nowMs > expMs) {
       g['状態'] = '期限切れ';
       wkUpdateRow_(ss, '承認', g._row, g);
       wkCleanupGateMeta_(g.id);
@@ -174,13 +186,56 @@ function wkMarkExpiredGatesForReq_(ss, reqId) {
   }
 }
 
-function wkFormatGate_(g, nowMs) {
+/**
+ * 指定依頼に紐づく未処理（待ち／未使用の承認済み）承認カードをすべて「無効」化し、メタ情報を削除する。
+ * 依頼の完了・停止・再振り分け・修正差戻し後に古い承認カードが有効のまま残るのを防ぐ。
+ */
+function wkInvalidateApprovals_(ss, reqId, reason, actor, keepApprovalId) {
+  var rid = String(reqId || '').trim();
+  if (!rid) return 0;
+  var keep = String(keepApprovalId || '').trim();
+  var gates = wkReadRows_(ss, '承認');
+  var rf = wkFindById_(ss, '依頼', rid);
+  var uid = rf ? rf.row['単位id'] : '';
+  var count = 0;
+  for (var i = 0; i < gates.length; i++) {
+    var g = gates[i];
+    if (g['依頼id'] !== rid) continue;
+    if (keep && g.id === keep) continue;
+    var isPending = g['状態'] === '待ち';
+    var isUnusedApproved = g['状態'] === '承認済み' && !g['使用時刻'];
+    if (!isPending && !isUnusedApproved) continue;
+    g['状態'] = '無効';
+    wkUpdateRow_(ss, '承認', g._row, g);
+    wkCleanupGateMeta_(g.id);
+    wkAppendEvent_(ss, uid, rid, actor || 'システム', '承認カード無効化（' + (reason || '状態遷移') + '）: ' + g.id);
+    count++;
+  }
+  return count;
+}
+
+function wkFormatGate_(g, nowMs, ss) {
   nowMs = nowMs || wkNowMs_();
   var expMs = wkParseMs_(g['期限']);
   var isExpirable = g['状態'] === '待ち' || (g['状態'] === '承認済み' && !g['使用時刻']);
   var expired = g['状態'] === '期限切れ' || (isExpirable && !isNaN(expMs) && nowMs > expMs);
   var meta = wkReadJsonProp_(wkGateMetaKey_(g.id), null);
   var hasContent = meta ? (meta.has_content !== false) : true;
+
+  var integrityOk = g['状態'] !== '無効';
+  var tampered = false;
+  var tamperCode = '';
+  var tamperError = '';
+  if (ss && isExpirable && !expired) {
+    var integ = wkVerifyGateIntegrity_(ss, g, null, g['状態'] === '承認済み');
+    if (!integ.ok) {
+      integrityOk = false;
+      tampered = true;
+      tamperCode = integ.code || 'HASH_MISMATCH';
+      tamperError = integ.error || '承認カードまたは依頼内容の改ざんを検知したため無効です';
+    }
+  }
+
   return {
     id: g.id,
     request_id: g['依頼id'],
@@ -194,6 +249,10 @@ function wkFormatGate_(g, nowMs) {
     status: g['状態'],
     expires_at: g['期限'],
     expired: expired,
+    integrity_ok: integrityOk,
+    tampered: tampered,
+    tamper_code: tamperCode,
+    tamper_error: tamperError,
     has_content: hasContent,
     used_at: g['使用時刻'] || ''
   };
@@ -207,6 +266,7 @@ function wkDecide(params) {
     var decision = String(params.decision || '').trim();
     var hash = String(params.hash || '').trim();
     var comment = String(params.comment || '').trim();
+    wkAssertNoPiiForOwner_([approvalId, comment]);
     if (!approvalId) throw wkErr_('APPROVAL_REQUIRED', 'approval_id が必要です');
     if (['approve', 'revise', 'reject'].indexOf(decision) < 0) {
       throw wkErr_('INVALID_DECISION', 'decision は approve / revise / reject のいずれかです');
@@ -256,6 +316,7 @@ function wkDecide(params) {
       wkWriteJsonProp_(wkGateMetaKey_(approvalId), meta);
 
       if (rf) {
+        wkInvalidateApprovals_(st.ss, g['依頼id'], '新承認確定', '本人', approvalId);
         if (g['種類'] === 'deploy') {
           rf.row['状態'] = '作業中';
           rf.row['担当'] = 'フギン';
@@ -275,6 +336,7 @@ function wkDecide(params) {
       wkUpdateRow_(st.ss, '承認', gf.rowIndex, g);
       wkCleanupGateMeta_(approvalId);
       if (rf) {
+        wkInvalidateApprovals_(st.ss, g['依頼id'], '修正依頼', '本人', approvalId);
         var uf = wkFindById_(st.ss, '単位', unitId);
         var assignees = uf ? wkParseAssignees_(uf.row['担当']) : [];
         rf.row['状態'] = assignees.length > 1 ? '振り分け待ち' : '作業中';
@@ -290,6 +352,7 @@ function wkDecide(params) {
       wkUpdateRow_(st.ss, '承認', gf.rowIndex, g);
       wkCleanupGateMeta_(approvalId);
       if (rf) {
+        wkInvalidateApprovals_(st.ss, g['依頼id'], '依頼却下', '本人', approvalId);
         rf.row['状態'] = '完了';
         rf.row['担当'] = '';
         rf.row['次の一手'] = '却下済み' + (comment ? '（' + comment + '）' : '');
@@ -316,26 +379,76 @@ function wkDone(params) {
     var st = wkStorage_();
     var approvalId = String(params.approval_id || '').trim();
     var reqId = String(params.request_id || '').trim();
+    var hashParam = String(params.hash || '').trim();
     var nowIso = wkNowIso_();
+    var nowMs = wkNowMs_();
 
+    var gf = null;
     if (approvalId) {
-      var gf = wkFindById_(st.ss, '承認', approvalId);
+      gf = wkFindById_(st.ss, '承認', approvalId);
       if (!gf) throw wkErr_('APPROVAL_NOT_FOUND', '承認カードが見つかりません');
       if (gf.row['状態'] !== '承認済み' || gf.row['使用時刻']) {
         throw wkErr_('INVALID_STATE', '承認済みかつ未使用のカードのみ完了にできます');
       }
-      gf.row['状態'] = '使用済み';
-      gf.row['使用時刻'] = nowIso;
-      wkUpdateRow_(st.ss, '承認', gf.rowIndex, gf.row);
-      wkCleanupGateMeta_(approvalId);
+      if (reqId && gf.row['依頼id'] && gf.row['依頼id'] !== reqId) {
+        throw wkErr_('INVALID_PARAMS', 'approval_id と request_id が一致しません');
+      }
       if (!reqId) reqId = gf.row['依頼id'];
+    } else if (reqId) {
+      // approval_id 省略で削除・送信・購入等の承認後改ざん検査をバイパスさせない
+      var reqGates = wkReadRows_(st.ss, '承認').filter(function (g) {
+        return g['依頼id'] === reqId && g['状態'] === '承認済み' && !g['使用時刻'];
+      });
+      if (reqGates.length) {
+        var latestApproved = reqGates[reqGates.length - 1];
+        gf = { row: latestApproved, rowIndex: latestApproved._row };
+        approvalId = latestApproved.id;
+      }
     }
+
     if (!reqId) throw wkErr_('REQUEST_REQUIRED', 'request_id または approval_id が必要です');
     var rf = wkFindById_(st.ss, '依頼', reqId);
     if (!rf) throw wkErr_('REQUEST_NOT_FOUND', '依頼が見つかりません');
     if (rf.row['状態'] === '完了') {
       throw wkErr_('INVALID_STATE', 'この依頼は既に完了しています');
     }
+
+    // 承認済みカードがある場合（delete/send/purchase 含む）、完了時にも期限・hash・改ざん・本人承認証明を必ず再照合
+    if (gf) {
+      var g = gf.row;
+      var expMs = wkParseMs_(g['期限']);
+      if (!isNaN(expMs) && nowMs > expMs) {
+        g['状態'] = '期限切れ';
+        wkUpdateRow_(st.ss, '承認', gf.rowIndex, g);
+        wkCleanupGateMeta_(g.id);
+        wkAppendEvent_(st.ss, rf.row['単位id'], reqId, '本人', '承認カード期限切れ: ' + g.id);
+        wkWriteProgressFile_(st, rf.row['単位id']);
+        throw wkErr_('EXPIRED', '承認カードの有効期限（24時間）が切れています');
+      }
+      if (hashParam && !wkConstEq_(hashParam, g['hash'])) {
+        throw wkErr_('HASH_MISMATCH', '画面表示時のhashと一致しないため完了できません（内容が変更された可能性があります）');
+      }
+      var hasContentCheck = (Object.prototype.hasOwnProperty.call(params, 'content') && params.content !== undefined && params.content !== null) ||
+        (Object.prototype.hasOwnProperty.call(params, 'payload') && params.payload !== undefined && params.payload !== null) ||
+        (Object.prototype.hasOwnProperty.call(params, 'content_hash') && params.content_hash !== undefined && params.content_hash !== null && String(params.content_hash).trim() !== '');
+      var integ = wkVerifyGateIntegrity_(st.ss, g, hasContentCheck ? params : null, true);
+      if (!integ.ok) {
+        g['状態'] = '無効';
+        wkUpdateRow_(st.ss, '承認', gf.rowIndex, g);
+        wkCleanupGateMeta_(g.id);
+        wkAppendEvent_(st.ss, rf.row['単位id'], reqId, '本人', '承認カード無効化（' + integ.code + '）: ' + g.id);
+        wkWriteProgressFile_(st, rf.row['単位id']);
+        throw wkErr_(integ.code, integ.error);
+      }
+      g['状態'] = '使用済み';
+      g['使用時刻'] = nowIso;
+      wkUpdateRow_(st.ss, '承認', gf.rowIndex, g);
+      wkCleanupGateMeta_(g.id);
+    }
+
+    // 他の残存承認カード（待ち／未使用の承認済み）は完了時にすべて無効化
+    wkInvalidateApprovals_(st.ss, reqId, '依頼完了', '本人', gf ? gf.row.id : '');
+
     rf.row['状態'] = '完了';
     rf.row['担当'] = '';
     rf.row['次の一手'] = '完了（本人実行済み）';
@@ -404,6 +517,8 @@ function wkGate(params, ai) {
     } else {
       throw wkErr_('INVALID_STATE', '作業中または確認中の依頼のみ承認カードを発行できます（現在の状態: ' + r['状態'] + '）');
     }
+
+    wkInvalidateApprovals_(st.ss, reqId, reissued ? '承認カード再発行' : '承認カード発行', ai, '');
 
     var nowMs = wkNowMs_();
     var expIso = Utilities.formatDate(new Date(nowMs + WK_APPROVAL_TTL_MS), 'Asia/Tokyo', "yyyy-MM-dd'T'HH:mm:ssXXX");

@@ -16,18 +16,27 @@ function wkHome(params) {
   var unitMap = {};
   for (var i = 0; i < units.length; i++) unitMap[units[i].id] = units[i];
 
+  var formattedGates = gates.map(function (gt) { return wkFormatGate_(gt, nowMs, st.ss); });
   var pendingGateByReq = {};
   var approvedGateByReq = {};
-  var pendingGates = [];
-  for (var g = 0; g < gates.length; g++) {
-    var gt = gates[g];
-    var expMs = wkParseMs_(gt['期限']);
-    var expired = !isNaN(expMs) && nowMs > expMs;
-    if (gt['状態'] === '待ち') {
-      if (!pendingGateByReq[gt['依頼id']] || !expired) pendingGateByReq[gt['依頼id']] = gt;
-      if (!expired) pendingGates.push(gt);
-    } else if (gt['状態'] === '承認済み' && !expired && !gt['使用時刻']) {
-      approvedGateByReq[gt['依頼id']] = gt;
+  var activePendingCount = 0;
+  var pendingGatesOut = [];
+  var approvedWaitDoneOut = [];
+  for (var g = 0; g < formattedGates.length; g++) {
+    var fg = formattedGates[g];
+    if (fg.status === '待ち') {
+      pendingGatesOut.push(fg);
+      if (!pendingGateByReq[fg.request_id] || (!fg.expired && !fg.tampered)) {
+        pendingGateByReq[fg.request_id] = fg;
+      }
+      if (!fg.expired && !fg.tampered) activePendingCount++;
+    } else if (fg.status === '承認済み' && !fg.used_at) {
+      if (!fg.expired) {
+        approvedGateByReq[fg.request_id] = fg;
+      }
+      if (fg.kind !== 'deploy') {
+        approvedWaitDoneOut.push(fg);
+      }
     }
   }
 
@@ -41,8 +50,6 @@ function wkHome(params) {
     var u = unitMap[r['単位id']] || {};
     var updMs = wkParseMs_(r['更新'] || r['作成']);
     var stalled = r['状態'] !== '完了' && !isNaN(updMs) && (nowMs - updMs >= WK_STALLED_MS);
-    var pg = pendingGateByReq[r.id] || null;
-    var ag = approvedGateByReq[r.id] || null;
     return {
       id: r.id,
       unit_id: r['単位id'],
@@ -58,8 +65,8 @@ function wkHome(params) {
       updated_at: r['更新'],
       stalled: stalled,
       waiting_for: wkWaitingPartner_(r, u, gs),
-      pending_gate: pg ? wkFormatGate_(pg, nowMs) : null,
-      approved_gate: ag ? wkFormatGate_(ag, nowMs) : null
+      pending_gate: pendingGateByReq[r.id] || null,
+      approved_gate: approvedGateByReq[r.id] || null
     };
   });
 
@@ -93,11 +100,9 @@ function wkHome(params) {
   return {
     checked_at: wkNowIso_(),
     global_stop: gs,
-    pending_approvals_count: pendingGates.length,
-    pending_gates: gates.filter(function (x) { return x['状態'] === '待ち'; }).map(function (x) { return wkFormatGate_(x, nowMs); }),
-    approved_waiting_done: gates.filter(function (x) {
-      return x['状態'] === '承認済み' && x['種類'] !== 'deploy' && !x['使用時刻'];
-    }).map(function (x) { return wkFormatGate_(x, nowMs); }),
+    pending_approvals_count: activePendingCount,
+    pending_gates: pendingGatesOut,
+    approved_waiting_done: approvedWaitDoneOut,
     requests: enrichedReqs,
     units: enrichedUnits,
     fields: WK_FIELDS
@@ -125,7 +130,7 @@ function wkUnit(params) {
   var gateMap = {};
   gates.forEach(function (g) {
     if (!gateMap[g['依頼id']]) gateMap[g['依頼id']] = [];
-    gateMap[g['依頼id']].push(wkFormatGate_(g, nowMs));
+    gateMap[g['依頼id']].push(wkFormatGate_(g, nowMs, st.ss));
   });
 
   reqs.sort(function (a, b) {
@@ -242,6 +247,8 @@ function wkSubmit(params) {
     var st = wkStorage_();
     var unitId = String(params.unit_id || '').trim();
     var body = String(params.body || '').trim();
+    var nextStepInput = String(params.next_step || '').trim();
+    wkAssertNoPiiForOwner_([unitId, body, nextStepInput]);
     if (!unitId) throw wkErr_('UNIT_REQUIRED', '単位を選んでください');
     if (!body) throw wkErr_('BODY_REQUIRED', '依頼内容を入力してください');
     var uf = wkFindById_(st.ss, '単位', unitId);
@@ -256,7 +263,7 @@ function wkSubmit(params) {
     var isSolo = assignees.length === 1;
     var status = isSolo ? '作業中' : '振り分け待ち';
     var assignee = isSolo ? assignees[0] : 'ムニン';
-    var nextStep = String(params.next_step || '').trim() ||
+    var nextStep = nextStepInput ||
       (isSolo ? (assignee + 'が作業を開始') : 'ムニンが担当AIを振り分け');
     var nowIso = wkNowIso_();
     var reqId = wkShortId_('REQ');
@@ -293,7 +300,9 @@ function wkAssign(params) {
     var st = wkStorage_();
     var reqId = String(params.request_id || '').trim();
     var assignee = String(params.assignee || '').trim();
+    var nextStepInput = String(params.next_step || '').trim();
     var reopenFlag = params.reopen_expired === true || params.reopen === true;
+    wkAssertNoPiiForOwner_([reqId, assignee, nextStepInput]);
     if (!reqId) throw wkErr_('INVALID_PARAMS', 'request_id が必要です');
     var rf = wkFindById_(st.ss, '依頼', reqId);
     if (!rf) throw wkErr_('REQUEST_NOT_FOUND', '依頼が見つかりません');
@@ -317,11 +326,12 @@ function wkAssign(params) {
     }
 
     if (reopenFlag && !assignee) {
+      wkInvalidateApprovals_(st.ss, reqId, '再振り分け', '本人', '');
       r['状態'] = isSolo ? '作業中' : '振り分け待ち';
       r['担当'] = isSolo ? allowed[0] : 'ムニン';
       r['開始回数'] = '0';
       var reasonLabel = hadRecoverableGate ? '期限切れ・無効カード' : '本人確認待ち';
-      r['次の一手'] = String(params.next_step || '').trim() ||
+      r['次の一手'] = nextStepInput ||
         (isSolo ? (allowed[0] + 'が' + reasonLabel + 'から再作業・再発行') : ('ムニンが' + reasonLabel + 'の依頼を再振り分け'));
       r['更新'] = wkNowIso_();
       wkUpdateRow_(st.ss, '依頼', rf.rowIndex, r);
@@ -337,11 +347,12 @@ function wkAssign(params) {
       throw wkErr_('INVALID_ASSIGNEE', assignee + ' はこの単位の担当ではありません');
     }
 
+    wkInvalidateApprovals_(st.ss, reqId, '再振り分け', '本人', '');
     r['状態'] = (ownerWaitReopen && !isSolo && assignee === 'ムニン') ? '振り分け待ち' : '作業中';
     r['担当'] = assignee;
     r['開始回数'] = '0';
     var reassignLabel = hadRecoverableGate ? '期限切れ・無効カード再振り分け' : (ownerWaitReopen ? '本人確認待ちから再振り分け' : '代わり振り分け');
-    r['次の一手'] = String(params.next_step || '').trim() ||
+    r['次の一手'] = nextStepInput ||
       (ownerWaitReopen ? (assignee + 'へ' + reassignLabel) : (assignee + 'が作業を開始（本人代わり振り分け）'));
     r['更新'] = wkNowIso_();
     wkUpdateRow_(st.ss, '依頼', rf.rowIndex, r);
@@ -356,6 +367,7 @@ function wkStop(params) {
     params = params || {};
     var st = wkStorage_();
     var reason = String(params.reason || '本人による手動停止').trim();
+    wkAssertNoPiiForOwner_([params.unit_id, reason]);
     var isGlobal = params.all === true || params.scope === 'global' || !params.unit_id;
     if (isGlobal) {
       var gs = wkTriggerGlobalStop_(st, reason, '本人', '', '');
@@ -370,12 +382,15 @@ function wkStop(params) {
     var nowIso = wkNowIso_();
     var reqs = wkReadRows_(st.ss, '依頼');
     for (var i = 0; i < reqs.length; i++) {
-      if (reqs[i]['単位id'] === unitId && reqs[i]['状態'] !== '完了' && reqs[i]['状態'] !== '停止') {
-        reqs[i]['状態'] = '停止';
-        reqs[i]['担当'] = '本人';
-        reqs[i]['次の一手'] = '停止中（' + reason + '）・本人が再開';
-        reqs[i]['更新'] = nowIso;
-        wkUpdateRow_(st.ss, '依頼', reqs[i]._row, reqs[i]);
+      if (reqs[i]['単位id'] === unitId && reqs[i]['状態'] !== '完了') {
+        wkInvalidateApprovals_(st.ss, reqs[i].id, '単位停止', '本人', '');
+        if (reqs[i]['状態'] !== '停止') {
+          reqs[i]['状態'] = '停止';
+          reqs[i]['担当'] = '本人';
+          reqs[i]['次の一手'] = '停止中（' + reason + '）・本人が再開';
+          reqs[i]['更新'] = nowIso;
+          wkUpdateRow_(st.ss, '依頼', reqs[i]._row, reqs[i]);
+        }
       }
     }
     wkAppendEvent_(st.ss, unitId, '', '本人', '単位停止: ' + reason);
@@ -494,6 +509,12 @@ function wkNext(params, ai) {
           u['状態'] = '停止';
           u['停止理由'] = stopReason;
           wkUpdateRow_(st.ss, '単位', u._row, u);
+
+          for (var si = 0; si < reqs.length; si++) {
+            if (reqs[si]['単位id'] === u.id && reqs[si]['状態'] !== '完了') {
+              wkInvalidateApprovals_(st.ss, reqs[si].id, '同一依頼2回開始停止', ai, '');
+            }
+          }
 
           wkAppendEvent_(st.ss, u.id, r.id, ai, '単位停止: ' + stopReason);
           wkNotifyDiscord_('【作業層・単位停止】' + u['名前'] + '：' + stopReason);
@@ -686,6 +707,7 @@ function wkVerify(params, ai) {
         r['次の一手'] = nextStep || '本人の確認待ち';
         wkNotifyDiscord_('【作業層・あなた待ち】' + u['名前'] + '（' + reqId + '）: ' + r['次の一手'], 'approval');
       } else {
+        wkInvalidateApprovals_(st.ss, reqId, '検証合格完了', ai, '');
         r['状態'] = '完了';
         r['担当'] = '';
         r['次の一手'] = '完了（フギン検証合格）';
@@ -712,12 +734,19 @@ function wkVerify(params, ai) {
       r['担当'] = '本人';
       r['次の一手'] = '検証不合格3回連続のため停止・本人が確認して再開';
       wkUpdateRow_(st.ss, '依頼', rf.rowIndex, r);
+      var unitReqs = wkReadRows_(st.ss, '依頼');
+      for (var ui = 0; ui < unitReqs.length; ui++) {
+        if (unitReqs[ui]['単位id'] === u.id && unitReqs[ui]['状態'] !== '完了') {
+          wkInvalidateApprovals_(st.ss, unitReqs[ui].id, '検証不合格3回停止', ai, '');
+        }
+      }
       wkAppendEvent_(st.ss, u.id, reqId, ai, '検証不合格（' + streak + '回連続）→単位停止');
       wkNotifyDiscord_('【作業層・単位停止】' + u['名前'] + '：' + stopReason);
       var progStop = wkWriteProgressFile_(st, u.id);
       return { ok: true, request_id: reqId, pass: false, fail_streak: streak, stopped: true, scope: 'unit', status: '停止', progress_url: progStop ? progStop.url : '' };
     }
 
+    wkInvalidateApprovals_(st.ss, reqId, '検証不合格再作業', ai, '');
     var assignees = wkParseAssignees_(u['担当']);
     var isSolo = assignees.length === 1;
     r['状態'] = isSolo ? '作業中' : '振り分け待ち';
@@ -771,6 +800,7 @@ function wkRoute(params, ai) {
       throw wkErr_('INVALID_ASSIGNEE', assignee + ' はこの単位の担当候補に含まれません');
     }
 
+    wkInvalidateApprovals_(st.ss, reqId, '再振り分け', ai, '');
     r['状態'] = '作業中';
     r['担当'] = assignee;
     r['開始回数'] = '0';
@@ -806,6 +836,7 @@ function wkMissing(params, ai) {
     var reqs = wkReadRows_(st.ss, '依頼');
     for (var i = 0; i < reqs.length; i++) {
       if (reqs[i]['単位id'] === unitId && reqs[i]['状態'] !== '完了') {
+        wkInvalidateApprovals_(st.ss, reqs[i].id, '会議欠損停止', ai, '');
         reqs[i]['状態'] = '停止';
         reqs[i]['担当'] = '本人';
         reqs[i]['次の一手'] = fullReason + '・本人が確認して再開';

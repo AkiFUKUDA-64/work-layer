@@ -227,7 +227,18 @@ function makeServerBackend() {
   apSh._rows[invRowIdx][3] = 'tampered-before-approve';
   try { ctx.wkDecide({ approval_id: gInv.approval_id, decision: 'approve', hash: gInv.hash }); } catch (e) {}
 
-  // 6) 通常のソロ稼働依頼
+  // 6) 承認後に改ざんされた send カード（表示時に改ざん検知され「実行済みにする」が非表示になること）
+  const subTamperedSend = ctx.wkSubmit({ unit_id: 'u_meal', body: '【架空】承認後改ざんsend表示検査' });
+  ctx.wkRoute({ request_id: subTamperedSend.request.id, assignee: 'フギン' }, 'ムニン');
+  const gateTamperedSend = ctx.wkGate({
+    request_id: subTamperedSend.request.id, kind: 'send', target: 'tampered-send-target',
+    what_changes: '外部送信内容', audit_result: '監査OK', rollback: '取り消し手順'
+  }, 'フギン');
+  ctx.wkDecide({ approval_id: gateTamperedSend.approval_id, decision: 'approve', hash: gateTamperedSend.hash });
+  const tRowIdx = apSh._rows.findIndex((row) => row[0] === gateTamperedSend.approval_id);
+  apSh._rows[tRowIdx][3] = 'tampered-after-approve-send';
+
+  // 7) 通常のソロ稼働依頼
   ctx.wkSubmit({ unit_id: 'u_lms', body: '【架空】ソロ稼働テスト依頼' });
 
   function handle(body) {
@@ -236,7 +247,7 @@ function makeServerBackend() {
     return out ? out.text : '';
   }
 
-  return { handle, bridgeRuleCalls, workCalls, gate1, gateNoContent, gateExp, subExp, subOwnerWait, subUsedThenConfirm, subPastExpThenConfirm, subInvalidGate };
+  return { handle, bridgeRuleCalls, workCalls, gate1, gateNoContent, gateExp, subExp, subOwnerWait, subUsedThenConfirm, subPastExpThenConfirm, subInvalidGate, subTamperedSend, gateTamperedSend };
 }
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
@@ -395,12 +406,17 @@ async function waitFor(fn, timeoutMs) {
       const noContentCard = document.querySelector('[data-gate-id="${backend.gateNoContent.approval_id}"]');
       const expCard = document.querySelector('[data-gate-id="${backend.gateExp.approval_id}"]');
       const diffTable = document.querySelector('.wk-rule-diff');
+      const apViewText = document.getElementById('wkApprovalsView').textContent;
+      const tamperedHasDoneBtn = !!document.querySelector('[data-done-aid="${backend.gateTamperedSend.approval_id}"]');
+      const tamperedHasBadge = apViewText.includes('改ざん検知・無効') && apViewText.includes('tampered-after-approve-send');
       return {
         hasXBtn,
         noContentBadge: noContentCard ? noContentCard.textContent.includes('中身なし') : false,
         expHasDecideBtn: expCard ? !!expCard.querySelector('[data-decide]') : true,
         expHasReopenBtn: expCard ? !!expCard.querySelector('[data-reopen-rid]') : false,
-        hasDiff: !!diffTable && diffTable.textContent.includes('旧キーワード') && diffTable.textContent.includes('新キーワード')
+        hasDiff: !!diffTable && diffTable.textContent.includes('旧キーワード') && diffTable.textContent.includes('新キーワード'),
+        tamperedHasDoneBtn,
+        tamperedHasBadge
       };
     })()`);
     console.log('  [承認箱チェック]', JSON.stringify(apCheck));
@@ -409,6 +425,8 @@ async function waitFor(fn, timeoutMs) {
     assert.strictEqual(apCheck.expHasDecideBtn, false);
     assert.strictEqual(apCheck.expHasReopenBtn, true);
     assert.strictEqual(apCheck.hasDiff, true);
+    assert.strictEqual(apCheck.tamperedHasDoneBtn, false);
+    assert.strictEqual(apCheck.tamperedHasBadge, true);
 
     await chrome.evalJs(`document.querySelector('[data-reopen-rid="${backend.subExp.request.id}"]').click();`);
     await waitFor(() => chrome.evalJs(`!document.querySelector('[data-reopen-rid="${backend.subExp.request.id}"]')`));
@@ -453,6 +471,13 @@ async function waitFor(fn, timeoutMs) {
       await waitFor(() => chrome.evalJs(`!document.getElementById('wkOwnerConfirmDoneBtn')`));
       assert.ok(backend.workCalls.some((c) => c.action === 'wk_done' && c.params.request_id === rid));
     }
+
+    // 承認後改ざん send カードの詳細ペイン表示：改ざん検知表示＆実行済みボタン非表示＆再作業戻しボタンあり
+    await chrome.evalJs(`document.querySelector('.wk-req-row[data-req="${backend.subTamperedSend.request.id}"]').click();`);
+    await waitFor(() => chrome.evalJs(`(() => {
+      const box = document.getElementById('wkDecisionBox');
+      return !!box && box.textContent.includes('改ざん検知・無効') && !document.getElementById('wkDoneBtn') && !!box.querySelector('[data-reopen-rid="${backend.subTamperedSend.request.id}"]');
+    })()`));
 
     // 無効カード復帰＋単位停止・再開
     await chrome.evalJs(`document.querySelector('.wk-req-row[data-req="${backend.subInvalidGate.request.id}"]').click();`);
