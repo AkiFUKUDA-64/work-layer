@@ -1339,12 +1339,12 @@ check('防御Q) 本人入力の保存前PII検査（台帳・Drive・AIへ渡さ
   });
 });
 
-check('防御R) bridge_ops_view は OPS_VIEW_COUNTS 等へ一切書き込まず最小項目のみ読み取る', function () {
+check('防御R) bridge_ops_view は OPS_VIEW_COUNTS 等へ一切書き込まず最小11項目のみ読み取る', function () {
   var opsCode = fs.readFileSync(path.join(ROOT, 'js', 'ops.js'), 'utf8');
   var win = {};
   vm.runInNewContext(opsCode, { window: win, Date: Date, Math: Math, Number: Number, String: String, Object: Object, Array: Array, isNaN: isNaN });
 
-  // 手順書記載の wkBridgeReadOpsView_() 実装をそのまま偽GAS上で実行し、書き込みゼロを確認
+  // 手順書記載の wkBridgeReadOpsView_() 実装をそのまま偽GAS上で実行し、書き込みゼロ＋最小読み取り項目を確認
   var g = makeGas();
   var initialCounts = JSON.stringify({ '2026-12-31': 7 });
   g.props.OPS_VIEW_COUNTS = initialCounts;
@@ -1352,20 +1352,27 @@ check('防御R) bridge_ops_view は OPS_VIEW_COUNTS 等へ一切書き込まず�
   aiFolder.createFile('ops_ledger.json', JSON.stringify({
     schema_version: 1,
     rev: 5,
-    settings: { green_factor: 2, late_factor: 4, review_days: 30 },
+    updated_by: 'Muse',
+    settings: { green_factor: 2, late_factor: 4, review_days: 30, notify: true, notify_channel: 'secret-ch' },
     projects: [
-      { id: 'ops_observed', name: '実績定期生成', status: '稼働', kind: 'scheduled', expected_interval_min: 15, observe: [] },
-      { id: 'lms', name: '課題同期', status: '稼働', kind: 'scheduled', expected_interval_min: 60, observe: [] },
-      { id: 'broken_job', name: '停止ジョブ', status: '稼働', kind: 'scheduled', expected_interval_min: 30, observe: [] }
+      { id: 'ops_observed', name: '実績定期生成', status: '稼働', kind: 'scheduled', expected_interval_min: 15, roles: { run: 'VM' }, runner: 'VM', note: '機密メモ1', observe: [] },
+      { id: 'lms', name: '課題同期', status: '稼働', kind: 'scheduled', expected_interval_min: 60, roles: { decide: '本人' }, reviewed_by: '本人', note: '機密メモ2', observe: [] },
+      { id: 'broken_job', name: '停止ジョブ', status: '稼働', kind: 'scheduled', expected_interval_min: 30, source_of_truth: ['sheet'], unverified: ['x'], note: '機密メモ3', observe: [] },
+      { id: 'retired_job', name: '廃止案件', status: '廃止', kind: 'scheduled', expected_interval_min: 30, note: '不要案件' },
+      { id: 'manual_job', name: '手動案件', status: '稼働', kind: 'manual', expected_interval_min: 0, note: '手動不要' }
     ]
   }), 'application/json');
   aiFolder.createFile('ops_observed.json', JSON.stringify({
     schema_version: 1,
     generated_at: '2026-12-31T09:55:00+09:00',
+    ledger_rev_seen: 5,
+    unknown_heartbeats: ['extra_hb'],
+    diffs: [{ id: 'diff1', detail: '不要差分' }],
     runs: {
-      ops_observed: { last_run_at: '2026-12-31T09:55:00+09:00', source: 'self', ok: true },
-      lms: { last_run_at: '2026-12-31T09:30:00+09:00', source: 'state_last_run', ok: true },
-      broken_job: { last_run_at: '2026-12-31T06:00:00+09:00', source: 'heartbeat', ok: true }
+      ops_observed: { last_run_at: '2026-12-31T09:55:00+09:00', source: 'self', ok: true, note: '内部ログ0' },
+      lms: { last_run_at: '2026-12-31T09:30:00+09:00', source: 'state_last_run', ok: true, note: '内部ログ1' },
+      broken_job: { last_run_at: '2026-12-31T06:00:00+09:00', source: 'heartbeat', ok: true, note: '内部ログ2' },
+      retired_job: { last_run_at: '2026-12-01T00:00:00+09:00', source: 'heartbeat', ok: false, note: '廃止ログ' }
     }
   }), 'application/json');
 
@@ -1383,7 +1390,7 @@ check('防御R) bridge_ops_view は OPS_VIEW_COUNTS 等へ一切書き込まず�
       }
     },
     AI_FOLDER_ID: aiFolder.getId(),
-    JSON: JSON, Array: Array, Object: Object
+    JSON: JSON, Array: Array, Object: Object, String: String, Number: Number
   });
   var docMd = fs.readFileSync(path.join(ROOT, 'docs', '管理API連携とセットアップ手順.md'), 'utf8');
   var codeBlock = (docMd.match(/```js\n([\s\S]*?)```/) || [])[1] || '';
@@ -1395,8 +1402,20 @@ check('防御R) bridge_ops_view は OPS_VIEW_COUNTS 等へ一切書き込まず�
   var out = bridgeCtx.wkBridgeReadOpsView_();
   assert.strictEqual(propWrites, 0, 'ScriptProperties への書き込みが0回であること');
   assert.strictEqual(g.props.OPS_VIEW_COUNTS, initialCounts, 'OPS_VIEW_COUNTS が変更されないこと');
-  assert.strictEqual(out.ledger.rev, 5);
-  assert.strictEqual(out.items.length, 3);
+  assert.deepStrictEqual(Object.keys(out).sort(), ['items', 'ledger', 'observed', 'settings']);
+  assert.deepStrictEqual(Object.keys(out.ledger), ['rev']);
+  assert.deepStrictEqual(Object.keys(out.settings).sort(), ['green_factor', 'late_factor']);
+  assert.deepStrictEqual(Object.keys(out.observed), ['generated_at']);
+  assert.strictEqual(out.items.length, 3, '廃止・手動案件が除外されていること');
+  out.items.forEach(function (it) {
+    assert.deepStrictEqual(Object.keys(it).sort(), ['observed', 'project']);
+    assert.deepStrictEqual(Object.keys(it.project).sort(), ['expected_interval_min', 'id', 'kind', 'max_pending_min', 'status']);
+    assert.deepStrictEqual(Object.keys(it.observed).sort(), ['last_run_at', 'ok', 'pending_since', 'source']);
+  });
+  var dump = JSON.stringify(out);
+  ['機密メモ', '内部ログ', 'unknown_heartbeats', 'diffs', 'notify_channel', 'reviewed_by', 'retired_job', 'manual_job', 'source_of_truth'].forEach(function (forbidden) {
+    assert.strictEqual(dump.indexOf(forbidden), -1, '不要項目が漏れていないこと: ' + forbidden);
+  });
 
   var nowMs = Date.parse('2026-12-31T10:00:00+09:00');
   var obsSt = win.WorkOps._observedStatus(out, nowMs);
@@ -1405,6 +1424,83 @@ check('防御R) bridge_ops_view は OPS_VIEW_COUNTS 等へ一切書き込まず�
   var brokenJudge = win.WorkOps._judge(out.items[2], out.settings, nowMs, obsSt.generatedAt);
   assert.strictEqual(lmsJudge.fresh, 'ok');
   assert.strictEqual(brokenJudge.fresh, 'stale');
+});
+
+check('防御S) 全経路網羅検証（wk_records改ざん・単位ID乗っ取り・wk_report/wk_verify無効化＋証明削除・全入口PII・Drive書出前伏せ字）', function () {
+  var h = makeWorkHarness('2026-12-31T10:00:00+09:00');
+  h.ctx.wkInit();
+
+  // 1) wk_records 表示時にも改ざん検知が効く＋依頼の所属単位ID改ざんも検知して wk_done 拒否
+  var s1 = h.owner('wk_submit', { unit_id: 'u_lms', body: '【架空】wk_records＋単位乗っ取り検証' });
+  var g1 = h.ai('フギン', 'wk_gate', {
+    request_id: s1.data.request.id, kind: 'purchase', target: 'item-A',
+    what_changes: '購入', audit_result: '監査OK', rollback: 'キャンセル手順'
+  });
+  assert.strictEqual(h.owner('wk_decide', { approval_id: g1.data.approval_id, decision: 'approve', hash: g1.data.hash }).ok, true);
+  // 依頼の単位idを別単位へすり替え
+  var reqRow1 = h.rows('依頼').filter(function (x) { return x.id === s1.data.request.id; })[0];
+  h.ss().getSheetByName('依頼').getRange(reqRow1._row, 2, 1, 1).setValues([['u_materials']]);
+  var recRes = h.owner('wk_records', {});
+  var recGate = recRes.data.approvals.filter(function (x) { return x.id === g1.data.approval_id; })[0];
+  assert.strictEqual(recGate.tampered, true, 'wk_records でも改ざん検知されること');
+  assert.strictEqual(recGate.tamper_code, 'CONTENT_CHANGED');
+  var doneHijack = h.owner('wk_done', { approval_id: g1.data.approval_id, request_id: s1.data.request.id });
+  assert.strictEqual(doneHijack.code, 'CONTENT_CHANGED');
+  assert.strictEqual(h.g.props['WORK_GATE_META_' + g1.data.approval_id], undefined, '無効化後に承認証明メタが削除されること');
+
+  // 2) wk_report（未受領deployのまま報告）で旧承認カード＆承認証明メタが即無効化され wk_claim 拒否
+  var s2 = h.owner('wk_submit', { unit_id: 'u_materials', body: '【架空】wk_report時の未受領deploy無効化' });
+  var g2 = h.ai('フギン', 'wk_gate', {
+    request_id: s2.data.request.id, kind: 'deploy', target: 'unclaimed-deploy',
+    what_changes: 'c', audit_result: 'a', rollback: 'r', content: 'bundle-2'
+  });
+  assert.strictEqual(h.owner('wk_decide', { approval_id: g2.data.approval_id, decision: 'approve', hash: g2.data.hash }).ok, true);
+  assert.ok(h.g.props['WORK_GATE_META_' + g2.data.approval_id], '承認直後は承認証明が存在すること');
+  assert.strictEqual(h.ai('フギン', 'wk_next', { start: true, request_id: s2.data.request.id }).ok, true);
+  assert.strictEqual(h.ai('フギン', 'wk_report', { request_id: s2.data.request.id, result: '未受領で報告' }).ok, true);
+  assert.strictEqual(h.rows('承認').filter(function (x) { return x.id === g2.data.approval_id; })[0]['状態'], '無効');
+  assert.strictEqual(h.g.props['WORK_GATE_META_' + g2.data.approval_id], undefined, 'wk_report 後に承認証明メタが削除されること');
+  assert.strictEqual(h.ai('フギン', 'wk_claim', { approval_id: g2.data.approval_id, content: 'bundle-2' }).code, 'NOT_APPROVED');
+
+  // 3) 2回開始停止（wk_next start×2）でも同単位の未処理カードと承認証明が無効化される
+  var s3a = h.owner('wk_submit', { unit_id: 'u_textbook', body: '【架空】2回開始停止用依頼A' });
+  var s3b = h.owner('wk_submit', { unit_id: 'u_textbook', body: '【架空】2回開始停止同単位カードB' });
+  var g3b = h.ai('フギン', 'wk_gate', {
+    request_id: s3b.data.request.id, kind: 'send', target: 'same-unit-send',
+    what_changes: 'c', audit_result: 'a', rollback: 'r'
+  });
+  assert.strictEqual(h.owner('wk_decide', { approval_id: g3b.data.approval_id, decision: 'approve', hash: g3b.data.hash }).ok, true);
+  assert.strictEqual(h.ai('フギン', 'wk_next', { start: true, request_id: s3a.data.request.id }).ok, true);
+  var stop2 = h.ai('フギン', 'wk_next', { start: true, request_id: s3a.data.request.id });
+  assert.strictEqual(stop2.data.stopped_units.length, 1);
+  assert.strictEqual(h.rows('承認').filter(function (x) { return x.id === g3b.data.approval_id; })[0]['状態'], '無効');
+  assert.strictEqual(h.g.props['WORK_GATE_META_' + g3b.data.approval_id], undefined);
+  assert.strictEqual(h.owner('wk_resume', { scope: 'unit', unit_id: 'u_textbook' }).ok, true);
+
+  // 4) 全入口PII: wk_done / wk_resume / wk_submit(オブジェクト) / wk_report(オブジェクト) / wk_claim(PII) すべて遮断
+  assert.strictEqual(h.owner('wk_done', { request_id: '090-1234-5678' }).code, 'PII_DETECTED');
+  assert.strictEqual(h.owner('wk_resume', { scope: 'unit', unit_id: 'taro@example.com' }).code, 'PII_DETECTED');
+  assert.strictEqual(h.owner('wk_submit', { unit_id: 'u_lms', body: { hidden: '090-1234-5678' } }).code, 'PII_DETECTED');
+
+  var sObj = h.owner('wk_submit', { unit_id: 'u_lms', body: '【架空】オブジェクトPII遮断確認' });
+  assert.strictEqual(h.ai('フギン', 'wk_next', { start: true, request_id: sObj.data.request.id }).ok, true);
+  var repObjPii = h.ai('フギン', 'wk_report', { request_id: sObj.data.request.id, result: { phone: '090-2222-3333' } });
+  assert.strictEqual(repObjPii.code, 'PII_DETECTED');
+  assert.strictEqual(h.owner('wk_resume', { scope: 'global' }).ok, true);
+
+  var claimPii = h.ai('フギン', 'wk_claim', { approval_id: 'APR-DUMMY', content: '連絡先: 080-7777-6666' });
+  assert.strictEqual(claimPii.code, 'PII_DETECTED');
+  assert.strictEqual(h.owner('wk_resume', { scope: 'global' }).ok, true);
+
+  // 5) Drive 書出前の最終防衛線: シート直接編集でPIIが混入しても進捗.mdに生の番号を出さない
+  h.advanceMin(1);
+  var sDrive = h.owner('wk_submit', { unit_id: 'u_lms', body: '【架空】Drive最終防衛線確認' });
+  var rDrive = h.rows('依頼').filter(function (x) { return x.id === sDrive.data.request.id; })[0];
+  h.ss().getSheetByName('依頼').getRange(rDrive._row, 6, 1, 1).setValues([['直接入力 090-5555-4444']]);
+  h.ctx.wkWriteProgressFile_(h.ctx.wkStorage_(), 'u_lms');
+  var mdOut = h.progressContent('u_lms');
+  assert.strictEqual(mdOut.indexOf('090-5555-4444'), -1, 'Drive進捗ファイルへ生の電話番号が出ないこと');
+  assert.ok(mdOut.indexOf('[個人情報検知のため伏せ字:電話番号]') >= 0, '伏せ字へ置換されること');
 });
 
 console.log('\n全 ' + pass + ' 件の作業層 API・防御・連携試験に合格しました');

@@ -230,7 +230,7 @@ function wkRecords(params) {
 
   var gateHistory = gates.filter(function (g) {
     return g['状態'] !== '待ち';
-  }).map(function (g) { return wkFormatGate_(g, nowMs); }).reverse();
+  }).map(function (g) { return wkFormatGate_(g, nowMs, st.ss); }).reverse();
 
   return {
     requests: history,
@@ -245,10 +245,10 @@ function wkSubmit(params) {
   return wkWithLock_(function () {
     params = params || {};
     var st = wkStorage_();
+    wkAssertNoPiiForOwner_([params.unit_id, params.body, params.next_step]);
     var unitId = String(params.unit_id || '').trim();
     var body = String(params.body || '').trim();
     var nextStepInput = String(params.next_step || '').trim();
-    wkAssertNoPiiForOwner_([unitId, body, nextStepInput]);
     if (!unitId) throw wkErr_('UNIT_REQUIRED', '単位を選んでください');
     if (!body) throw wkErr_('BODY_REQUIRED', '依頼内容を入力してください');
     var uf = wkFindById_(st.ss, '単位', unitId);
@@ -298,11 +298,11 @@ function wkAssign(params) {
   return wkWithLock_(function () {
     params = params || {};
     var st = wkStorage_();
+    wkAssertNoPiiForOwner_([params.request_id, params.assignee, params.next_step]);
     var reqId = String(params.request_id || '').trim();
     var assignee = String(params.assignee || '').trim();
     var nextStepInput = String(params.next_step || '').trim();
     var reopenFlag = params.reopen_expired === true || params.reopen === true;
-    wkAssertNoPiiForOwner_([reqId, assignee, nextStepInput]);
     if (!reqId) throw wkErr_('INVALID_PARAMS', 'request_id が必要です');
     var rf = wkFindById_(st.ss, '依頼', reqId);
     if (!rf) throw wkErr_('REQUEST_NOT_FOUND', '依頼が見つかりません');
@@ -366,8 +366,8 @@ function wkStop(params) {
   return wkWithLock_(function () {
     params = params || {};
     var st = wkStorage_();
+    wkAssertNoPiiForOwner_([params.unit_id, params.reason]);
     var reason = String(params.reason || '本人による手動停止').trim();
-    wkAssertNoPiiForOwner_([params.unit_id, reason]);
     var isGlobal = params.all === true || params.scope === 'global' || !params.unit_id;
     if (isGlobal) {
       var gs = wkTriggerGlobalStop_(st, reason, '本人', '', '');
@@ -404,6 +404,7 @@ function wkResume(params) {
   return wkWithLock_(function () {
     params = params || {};
     var st = wkStorage_();
+    wkAssertNoPiiForOwner_([params.unit_id]);
     var isGlobal = params.all === true || params.scope === 'global' || !params.unit_id;
     var nowIso = wkNowIso_();
     if (isGlobal) {
@@ -574,7 +575,7 @@ function wkReport(params, ai) {
 
     var piiStop = wkGuardPiiOrStop_(
       st,
-      [reqId, resultText, outboundText, nextStep, candidates, usedMems],
+      [params.request_id, params.result, params.body, params.outbound, params.send_body, params.next_step, params.memory_candidates, params.used_memory_ids],
       ai, uIdPre, reqId
     );
     if (piiStop) return piiStop;
@@ -641,6 +642,9 @@ function wkReport(params, ai) {
       }
     }
 
+    // 未受領のまま報告へ進んだ場合は、残存する古い承認カードを無効化
+    wkInvalidateApprovals_(st.ss, reqId, '報告提出', ai, '');
+
     r['状態'] = '確認中';
     r['担当'] = 'フギン';
     r['次の一手'] = nextStep || 'フギンが報告内容を検証';
@@ -675,7 +679,7 @@ function wkVerify(params, ai) {
     var rfPre = reqId ? wkFindById_(st.ss, '依頼', reqId) : null;
     var uIdPre = rfPre ? rfPre.row['単位id'] : '';
 
-    var piiStop = wkGuardPiiOrStop_(st, [reqId, reason, nextStep], ai, uIdPre, reqId);
+    var piiStop = wkGuardPiiOrStop_(st, [params.request_id, params.reason, params.next_step], ai, uIdPre, reqId);
     if (piiStop) return piiStop;
 
     var gs = wkGetGlobalStop_();
@@ -702,6 +706,7 @@ function wkVerify(params, ai) {
       wkWriteJsonProp_(WK_PROP_UNIT_FAILS, failsMap);
       r['不合格連続数'] = '0';
       if (params.needs_owner === true) {
+        wkInvalidateApprovals_(st.ss, reqId, '検証合格（本人確認待ち）', ai, '');
         r['状態'] = 'あなた待ち';
         r['担当'] = '本人';
         r['次の一手'] = nextStep || '本人の確認待ち';
@@ -771,7 +776,7 @@ function wkRoute(params, ai) {
 
     var rfPre = reqId ? wkFindById_(st.ss, '依頼', reqId) : null;
     var uIdPre = rfPre ? rfPre.row['単位id'] : '';
-    var piiStop = wkGuardPiiOrStop_(st, [reqId, nextStep], ai, uIdPre, reqId);
+    var piiStop = wkGuardPiiOrStop_(st, [params.request_id, params.assignee, params.next_step], ai, uIdPre, reqId);
     if (piiStop) return piiStop;
 
     var gs = wkGetGlobalStop_();
@@ -822,7 +827,7 @@ function wkMissing(params, ai) {
     var reason = String(params.reason || '会議の欠損を検知').trim();
     var meetingId = String(params.meeting_id || '').trim();
 
-    var piiStop = wkGuardPiiOrStop_(st, [unitId, reason, meetingId], ai, unitId, meetingId);
+    var piiStop = wkGuardPiiOrStop_(st, [params.unit_id, params.reason, params.meeting_id], ai, unitId, meetingId);
     if (piiStop) return piiStop;
 
     var fullReason = '会議欠損' + (meetingId ? ' (' + meetingId + ')' : '') + ': ' + reason;

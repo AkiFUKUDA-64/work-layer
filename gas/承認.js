@@ -97,6 +97,9 @@ function wkVerifyGateIntegrity_(ss, gateRow, claimParams, requireOwnerProof) {
     if (!reqF || !wkConstEq_(wkSha256_(reqF.row['本文']), meta.req_body_hash)) {
       return { ok: false, code: 'CONTENT_CHANGED', error: '承認後に依頼本文が変更されたため無効です' };
     }
+    if (meta.req_unit_id && String(reqF.row['単位id'] || '') !== String(meta.req_unit_id)) {
+      return { ok: false, code: 'CONTENT_CHANGED', error: '承認後に依頼の所属単位が変更されたため無効です' };
+    }
   }
   if (claimParams) {
     if (claimParams.hash && !wkConstEq_(claimParams.hash, gateRow['hash'])) {
@@ -226,7 +229,7 @@ function wkFormatGate_(g, nowMs, ss) {
   var tampered = false;
   var tamperCode = '';
   var tamperError = '';
-  if (ss && isExpirable && !expired) {
+  if (ss && isExpirable) {
     var integ = wkVerifyGateIntegrity_(ss, g, null, g['状態'] === '承認済み');
     if (!integ.ok) {
       integrityOk = false;
@@ -262,11 +265,11 @@ function wkDecide(params) {
   return wkWithLock_(function () {
     params = params || {};
     var st = wkStorage_();
+    wkAssertNoPiiForOwner_([params.approval_id, params.comment]);
     var approvalId = String(params.approval_id || '').trim();
     var decision = String(params.decision || '').trim();
     var hash = String(params.hash || '').trim();
     var comment = String(params.comment || '').trim();
-    wkAssertNoPiiForOwner_([approvalId, comment]);
     if (!approvalId) throw wkErr_('APPROVAL_REQUIRED', 'approval_id が必要です');
     if (['approve', 'revise', 'reject'].indexOf(decision) < 0) {
       throw wkErr_('INVALID_DECISION', 'decision は approve / revise / reject のいずれかです');
@@ -377,6 +380,7 @@ function wkDone(params) {
   return wkWithLock_(function () {
     params = params || {};
     var st = wkStorage_();
+    wkAssertNoPiiForOwner_([params.approval_id, params.request_id, params.content, params.payload]);
     var approvalId = String(params.approval_id || '').trim();
     var reqId = String(params.request_id || '').trim();
     var hashParam = String(params.hash || '').trim();
@@ -413,8 +417,12 @@ function wkDone(params) {
       throw wkErr_('INVALID_STATE', 'この依頼は既に完了しています');
     }
 
-    // 承認済みカードがある場合（delete/send/purchase 含む）、完了時にも期限・hash・改ざん・本人承認証明を必ず再照合
+    // 承認済みカードがある場合（delete/send/purchase 含む）、完了時にも単位停止・期限・hash・改ざん・本人承認証明を必ず再照合
     if (gf) {
+      var ufDone = wkFindById_(st.ss, '単位', rf.row['単位id']);
+      if (ufDone && ufDone.row['状態'] === '停止') {
+        throw wkErr_('UNIT_STOPPED', '単位停止中のため承認済みカードを完了にできません');
+      }
       var g = gf.row;
       var expMs = wkParseMs_(g['期限']);
       if (!isNaN(expMs) && nowMs > expMs) {
@@ -474,10 +482,10 @@ function wkGate(params, ai) {
     var rfPre = reqId ? wkFindById_(st.ss, '依頼', reqId) : null;
     var uIdPre = rfPre ? rfPre.row['単位id'] : '';
 
-    // 全欄 PII 検査（オブジェクトを含む全入力をJSON展開して検査し、Discord送信前に必ず停止）
+    // 全欄 PII 検査（オブジェクトを含む全生入力をJSON展開して検査し、Discord送信前に必ず停止）
     var piiStop = wkGuardPiiOrStop_(
       st,
-      [reqId, target, whatChanges, auditResult, rollback, params.content, params.payload],
+      [params.request_id, params.kind, params.target, params.what_changes, params.audit_result, params.rollback, params.content, params.payload],
       ai, uIdPre, reqId
     );
     if (piiStop) return piiStop;
@@ -532,6 +540,7 @@ function wkGate(params, ai) {
       content_hash: resolved.hash,
       has_content: resolved.hasContent,
       req_body_hash: wkSha256_(r['本文']),
+      req_unit_id: r['単位id'],
       approved_by_owner: false
     });
 
@@ -566,6 +575,13 @@ function wkClaim(params, ai) {
   return wkWithLock_(function () {
     params = params || {};
     var st = wkStorage_();
+    var piiStop = wkGuardPiiOrStop_(
+      st,
+      [params.approval_id, params.request_id, params.kind, params.target, params.what_changes, params.audit_result, params.rollback, params.content, params.payload],
+      ai, '', params.request_id || params.approval_id
+    );
+    if (piiStop) return piiStop;
+
     var gs = wkGetGlobalStop_();
     if (gs.active) {
       return { ok: false, stopped: true, scope: 'global', code: 'GLOBAL_STOPPED', error: '全体停止中のため受領できません' };

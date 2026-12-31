@@ -164,6 +164,20 @@ function wkAssertNoPiiForOwner_(texts) {
 }
 
 /**
+ * Drive 書き込み前の最終防衛線: 万一シート直接編集等でPIIが混入していても、
+ * 行単位で検知して進捗Markdownへ生値を書き出さない。
+ */
+function wkRedactPiiLines_(lines) {
+  return (lines || []).map(function (line) {
+    var s = String(line == null ? '' : line);
+    var hit = wkDetectPii_(s);
+    if (!hit) return s;
+    var prefixMatch = s.match(/^((?:-\s*[^:：]+[:：]\s*|\d+\.\s*\[[^\]]+\]\s*[^:：]+[:：]\s*))/);
+    return (prefixMatch ? prefixMatch[1] : '') + '[個人情報検知のため伏せ字:' + hit + ']';
+  });
+}
+
+/**
  * 全入口・全欄 PII 検査（AI経路では生個人情報を一切許可しない）。
  * 検知時は承認番号の有無にかかわらず即時全体停止を発動し、生文字列は一切保存・通知しない。
  */

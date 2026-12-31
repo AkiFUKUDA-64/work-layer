@@ -241,8 +241,8 @@ function wkMemory(params, ai) {
     var rawMemId = String(params.id || '').trim();
     var reqId = String(params.request_id || '').trim();
 
-    // id・request_id・field・unitId を含む全欄 PII 検査（記憶ファイル名・出来事へ生値を残さない）
-    var piiStop = wkGuardPiiOrStop_(st, [summary, body, rawField, unitId, rawMemId, reqId], ai, unitId, reqId);
+    // id・request_id・field・unitId を含む全欄 PII 検査（オブジェクト含め生入力を検査し記憶ファイル名・出来事へ生値を残さない）
+    var piiStop = wkGuardPiiOrStop_(st, [params.summary, params.body, params.field, params.unit_id, params.id, params.request_id], ai, unitId, reqId);
     if (piiStop) return piiStop;
 
     var gs = wkGetGlobalStop_();

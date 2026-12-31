@@ -185,13 +185,13 @@ function wkInit() {
 function wkRegisterUnit(params) {
   return wkWithLock_(function () {
     var st = wkStorage_();
+    wkAssertNoPiiForOwner_([params && params.id, params && params.field, params && params.name, params && params.assignees]);
     var u = {
       id: String((params && params.id) || '').trim(),
       field: String((params && params.field) || '').trim(),
       name: String((params && params.name) || '').trim(),
       assignees: wkParseAssignees_(params && params.assignees)
     };
-    wkAssertNoPiiForOwner_([u.id, u.name]);
     var assignees = wkValidateUnit_(u);
     var existing = wkFindById_(st.ss, '単位', u.id);
     if (existing) throw wkErr_('DUPLICATE_UNIT', '既に同じ単位idが存在します: ' + u.id);
@@ -323,7 +323,7 @@ function wkWriteProgressFile_(st, unitId) {
       lines.push((i + 1) + '. [' + ev['時刻'] + '] ' + ev['誰が'] + ': ' + ev['何を'] + (ev['依頼id'] ? ' (' + ev['依頼id'] + ')' : ''));
     }
   }
-  var content = lines.join('\n') + '\n';
+  var content = wkRedactPiiLines_(lines).join('\n') + '\n';
   var fileName = unitId + '.md';
   var it = st.folders.progress.getFilesByName(fileName);
   var file;
