@@ -84,7 +84,7 @@ export class WorkLedger extends DurableObject {
         send(ws, this.engine.snapshot());
       } else {
         ws.serializeAttachment({ role: 'ai', name: who.name });
-        this.pushInbox([who.name], ws);
+        this.toOwners(this.pushInbox([who.name], ws));
       }
       return;
     }
@@ -102,34 +102,50 @@ export class WorkLedger extends DurableObject {
     return !!s && Number(s.exp) > this.engine.now();
   }
 
+  /**
+   * 1回の確定を配信する。AIへ先に渡し、「AIが受け取った」まで含めて画面へは1通で送る
+   * （2通に分けると、2通目が通信1往復ぶん遅れて届き、考え中表示が遅くなる）
+   */
   broadcast(frame) {
-    const { affected_ais: ais, stop_changed: stopChanged, ...patch } = frame;
-    const base = JSON.stringify(patch);
+    const { affected_ais: ais, stop_changed: stopChanged } = frame;
     const online = new Set();
     for (const ws of this.ctx.getWebSockets()) {
       const at = ws.deserializeAttachment() || {};
-      if (at.role === 'ai') { online.add(at.name); continue; }
+      if (at.role === 'ai') online.add(at.name);
+    }
+    const targets = stopChanged ? [...online] : ais.filter((a) => online.has(a));
+    this.toOwners([frame, ...this.pushInbox(targets)]);
+  }
+
+  toOwners(frames) {
+    if (!frames.length) return;
+    const patches = frames.map(({ affected_ais: _a, stop_changed: _s, ...patch }) => patch);
+    const touched = new Set(patches.flatMap((p) => p.touched_units));
+    const pack = (list) => (list.length === 1 ? list[0] : { type: 'batch', messages: list });
+    const base = JSON.stringify(pack(patches));
+    for (const ws of this.ctx.getWebSockets()) {
+      const at = ws.deserializeAttachment() || {};
       if (at.role !== 'owner') continue;
       if (!this.sessionAlive(at.session)) { try { ws.close(4401, 'セッション終了'); } catch { /* 切断済み */ } continue; }
       // 開いている単位が動いたら、詳細も同じ1通に載せる（画面側の取り直し往復を無くす）
       const w = at.watch;
-      const hit = w && (patch.touched_units.includes(w.unit_id) || patch.touched_units.includes('ALL'));
-      send(ws, hit ? { ...patch, detail: this.engine.unitDetail(w.unit_id, w.request_id) } : base);
+      const hit = w && (touched.has(w.unit_id) || touched.has('ALL'));
+      send(ws, hit ? pack([...patches.slice(0, -1), { ...patches.at(-1), detail: this.engine.unitDetail(w.unit_id, w.request_id) }]) : base);
     }
-    const targets = stopChanged ? [...online] : ais.filter((a) => online.has(a));
-    if (targets.length) this.pushInbox(targets);
   }
 
-  /** 担当AIの受け箱が変わったら、AI側の常駐接続へ即時に渡す */
+  /** 担当AIの受け箱が変わったら、AI側の常駐接続へ即時に渡す。画面へ知らせる「受け取り済み」の差分を返す */
   pushInbox(names, only) {
+    const frames = [];
     for (const ai of new Set(names)) {
       const socks = only ? [only] : this.ctx.getWebSockets().filter((ws) => { const a = ws.deserializeAttachment(); return a && a.role === 'ai' && a.name === ai; });
       if (!socks.length) continue;
       const r = this.engine.inbox(ai);
       if (!r.value || r.value.ok === false) continue;
       socks.forEach((ws) => send(ws, { type: 'inbox', ...r.value }));
-      if (r.frame) this.after({ frame: { ...r.frame, affected_ais: [], stop_changed: false } }); // 受け取り済みを画面へ
+      if (r.frame) frames.push(r.frame);
     }
+    return frames;
   }
 
   // ---------- 移行専用 ----------

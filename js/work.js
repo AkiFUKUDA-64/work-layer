@@ -523,7 +523,8 @@
       if (!opts.silent) render();
       if (!opts.force && fresh) return Promise.resolve(cached.data);
     } else {
-      state.detailLoading = true;
+      // 同じ単位の詳細が出ているなら、読み直しが終わるまでそのまま見せる（骨組み表示に戻すと考え中表示が消える）
+      state.detailLoading = !(state.detail && state.detail.unit && state.detail.unit.id === unitId);
       if (!opts.silent) render();
     }
 
@@ -532,7 +533,7 @@
     return window.api('wk_unit', { unit_id: unitId, request_id: reqId || '' }).then(function (d) {
       if (state.liveSeq > liveSeqAtStart && state.detail && state.detail._live && state.detail.unit.id === unitId) return state.detail;
       state.detailCache[unitId] = { data: d, at: Date.now(), reqId: reqId || '' };
-      if (seq !== detailReqSeq && state.selectedUnitId !== unitId) return d;
+      if (state.selectedUnitId !== unitId) return d; // 読んでいる間に別の単位へ移った（送信した）
       state.detail = d;
       state.detailLoading = false;
       reapplyPending('');

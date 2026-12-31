@@ -469,7 +469,7 @@ async function waitFor(fn, timeoutMs) {
       await waitFor(() => chrome.evalJs(`!!document.getElementById('wkOwnerConfirmDoneBtn') && document.getElementById('wkOwnerConfirmDoneBtn').dataset.rid === '${rid}' && !document.getElementById('wkDecisionBox').textContent.includes('有効期限切れ')`));
       await chrome.evalJs(`document.getElementById('wkOwnerConfirmDoneBtn').click();`);
       await waitFor(() => chrome.evalJs(`!document.getElementById('wkOwnerConfirmDoneBtn')`));
-      assert.ok(backend.workCalls.some((c) => c.action === 'wk_done' && c.params.request_id === rid));
+      await waitFor(() => backend.workCalls.some((c) => c.action === 'wk_done' && c.params.request_id === rid)); // 画面は先に変わるので到着を待つ
     }
 
     // 承認後改ざん send カードの詳細ペイン表示：改ざん検知表示＆実行済みボタン非表示＆再作業戻しボタンあり
