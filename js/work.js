@@ -71,6 +71,8 @@
     syncing: false,         // 裏同期・送信中フラグ（UIを止めない）
     actionQueue: [],        // 楽観的更新の順次送信FIFOキュー
     actionRunning: false,
+    expandedGroups: {},     // 単位ごとにまとめた過去依頼の展開状態
+    reconcileTimer: null,
     pendingRelayRefresh: false,
     deferredRender: false,
     notice: null,           // { cls, text }
@@ -669,6 +671,26 @@
       '<button type="button" class="wk-btn wk-btn-primary wk-btn-sm" id="wkCompSend">依頼を送る</button></div></div>';
   }
 
+  function reqRowHtml(r, olderCnt) {
+    var active = r.id === state.selectedReqId ? ' active' : '';
+    var optCls = r._optimistic ? ' is-optimistic' : '';
+    var fCol = FIELD_COLOR[r.field] || '#6e6e73';
+    var timeTxt = r._optimistic ? '送信中…' : (r._received ? '受領済み ✓' : fmtDt(r.updated_at));
+    var h = '<button type="button" class="wk-req-row' + active + optCls + '" data-req="' + esc(r.id) + '" data-unit="' + esc(r.unit_id) + '">';
+    h += '<div class="wk-req-top">' +
+      '<span class="wk-fdot" style="background:' + fCol + '"></span>' +
+      '<span class="wk-req-unit">' + esc(r.unit_name) + '</span>' +
+      (olderCnt ? '<span class="wk-badge wk-grp-cnt">+' + olderCnt + '</span>' : '') +
+      (r.stalled ? '<span class="wk-badge wk-st-stalled">停滞</span>' : '') +
+      '<span class="wk-req-time' + (r._received ? ' is-received' : '') + '">' + esc(timeTxt) + '</span>' +
+      '</div>';
+    h += '<div class="wk-req-body">' + esc(r.body) + '</div>';
+    var waiting = (r.status === '振り分け待ち') || r._optimistic || r._received;
+    h += '<div class="wk-req-meta">' + (waiting && r.status === '振り分け待ち' ? '<i class="wk-wait-dot"></i>' : '') +
+      '担当: ' + esc(r.assignee || '—') + ' ・ 次: ' + esc(r.next_step || '—') + '</div>';
+    return h + '</button>';
+  }
+
   function requestListHtml() {
     var reqs = (state.home && state.home.requests) || [];
     var h = '<div class="wk-pane-left" id="wkLeftPane">';
@@ -689,20 +711,27 @@
       var list = reqs.filter(function (r) { return r.status === st; });
       if (!list.length) return;
       h += '<div class="wk-sec-head"><span class="wk-badge ' + (STATUS_CLS[st] || '') + '">' + esc(st) + '</span><span class="wk-sec-cnt">' + list.length + '件</span></div>';
-      list.forEach(function (r) {
-        var active = r.id === state.selectedReqId ? ' active' : '';
-        var optCls = r._optimistic ? ' is-optimistic' : '';
-        var fCol = FIELD_COLOR[r.field] || '#6e6e73';
-        h += '<button type="button" class="wk-req-row' + active + optCls + '" data-req="' + esc(r.id) + '" data-unit="' + esc(r.unit_id) + '">';
-        h += '<div class="wk-req-top">' +
-          '<span class="wk-fdot" style="background:' + fCol + '"></span>' +
-          '<span class="wk-req-unit">' + esc(r.unit_name) + '</span>' +
-          (r.stalled ? '<span class="wk-badge wk-st-stalled">停滞</span>' : '') +
-          '<span class="wk-req-time">' + esc(r._optimistic ? '送信中…' : fmtDt(r.updated_at)) + '</span>' +
-          '</div>';
-        h += '<div class="wk-req-body">' + esc(r.body) + '</div>';
-        h += '<div class="wk-req-meta">担当: ' + esc(r.assignee || '—') + ' ・ 次: ' + esc(r.next_step || '—') + '</div>';
-        h += '</button>';
+      var groups = [];
+      var byUnit = {};
+      list.slice().sort(function (a, b) {
+        var ra = (a._optimistic || a._received) ? 1 : 0, rb = (b._optimistic || b._received) ? 1 : 0;
+        if (ra !== rb) return rb - ra;
+        return String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+      }).forEach(function (r) {
+        var k = r.unit_id || r.unit_name || r.id;
+        if (!byUnit[k]) { byUnit[k] = []; groups.push(byUnit[k]); }
+        byUnit[k].push(r);
+      });
+      groups.forEach(function (g) {
+        h += reqRowHtml(g[0], g.length - 1);
+        if (g.length > 1) {
+          var gk = st + '|' + (g[0].unit_id || g[0].unit_name);
+          var hasSel = g.some(function (r) { return r.id === state.selectedReqId; });
+          var open = !!state.expandedGroups[gk] || hasSel;
+          h += '<button type="button" class="wk-grp-toggle" data-grp="' + esc(gk) + '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+            (open ? '過去の依頼を畳む' : '同じ単位の過去の依頼 ' + (g.length - 1) + '件を表示') + '</button>';
+          if (open) h += '<div class="wk-grp-older">' + g.slice(1).map(function (r) { return reqRowHtml(r, 0); }).join('') + '</div>';
+        }
       });
     });
 
@@ -1401,6 +1430,42 @@
   }
 
   // ---------- 順次実行FIFOミューテーションキュー（楽観的更新＋ロールバック＋集約再同期） ----------
+  function findSimilarRequest(unitId, body) {
+    function grams(t) {
+      var x = String(t || '').replace(/\s+/g, '').toLowerCase();
+      var o = {};
+      for (var i = 0; i < x.length - 1; i++) o[x.substr(i, 2)] = 1;
+      return o;
+    }
+    var a = grams(body);
+    var an = Object.keys(a).length;
+    if (an < 3) return null;
+    var best = null, bestScore = 0;
+    ((state.home && state.home.requests) || []).forEach(function (r) {
+      if (!r || r.unit_id !== unitId || r.status === '完了' || r._optimistic) return;
+      var b = grams(r.body);
+      var bn = Object.keys(b).length;
+      if (!bn) return;
+      var inter = 0;
+      Object.keys(a).forEach(function (k) { if (b[k]) inter++; });
+      var score = inter / (an + bn - inter);
+      if (score > bestScore) { bestScore = score; best = r; }
+    });
+    return bestScore >= 0.55 ? best : null;
+  }
+
+  function scheduleReconcile() {
+    if (state.reconcileTimer) clearTimeout(state.reconcileTimer);
+    state.reconcileTimer = setTimeout(function () {
+      state.reconcileTimer = null;
+      if (state.actionRunning || state.actionQueue.length) return;
+      state.detailCache = {};
+      state.recordsLoadedAt = 0;
+      state.pendingRelayRefresh = false;
+      loadAll(true, { silent: true });
+    }, 1500);
+  }
+
   function runAction(fn, okMsg, after, optimisticFn) {
     var snapshot = optimisticFn ? {
       home: cloneJson(state.home),
@@ -1445,14 +1510,12 @@
       }
       if (job.after) job.after(res);
       setNotice(job.okMsg, 'ok');
+      if (job.after) render();
       if (state.actionQueue.length) {
         drainActionQueue();
       } else {
         // キューが空になった時点で1回だけ静かにサーバー正本と照合（不要な連続再読み込みを削減）
-        state.detailCache = {};
-        state.recordsLoadedAt = 0;
-        state.pendingRelayRefresh = false;
-        loadAll(true, { silent: true });
+        scheduleReconcile();
       }
     }, function (err) {
       state.actionRunning = false;
@@ -1531,19 +1594,52 @@
       var unitId = ($('wkNewUnit') && $('wkNewUnit').value) || '';
       var body = ($('wkNewBody') && $('wkNewBody').value || '').trim();
       if (!body) { setNotice('依頼内容を入力してください', 'error'); render(); return; }
+      var dup = findSimilarRequest(unitId, body);
+      if (dup) {
+        if (window.confirm('似た依頼が既にあります:\n「' + String(dup.body).slice(0, 40) + '」\n\n［OK］新規作成せず既存の依頼を開く\n［キャンセル］それでも新規に送る')) {
+          state.composerOpen = false;
+          state.selectedUnitId = dup.unit_id;
+          state.selectedReqId = dup.id;
+          setNotice('既存の依頼に統合しました（新規作成なし）', 'ok');
+          if (isMobile()) state.mobileDetailOpen = true;
+          render();
+          loadDetail(dup.unit_id, dup.id);
+          return;
+        }
+      }
+      var t0 = Date.now();
       runAction(
         function () { return window.api('wk_submit', { unit_id: unitId, body: body }); },
         '依頼を登録しました',
         function (res) {
           state.composerOpen = false;
           if (res && res.request) {
+            var tmp = (state.home && state.home.requests || []).filter(function (r) { return r._optimistic && r.body === body && r.unit_id === unitId; })[0];
+            if (tmp) {
+              tmp.id = res.request.id;
+              tmp._optimistic = false;
+              tmp._received = true;
+              tmp._receivedMs = Date.now() - t0;
+              if (res.request.status) tmp.status = res.request.status;
+              if (res.request.assignee) tmp.assignee = res.request.assignee;
+              if (res.request.next_step) tmp.next_step = res.request.next_step;
+            }
             state.selectedUnitId = res.request.unit_id;
             state.selectedReqId = res.request.id;
           }
+          if (window.WorkEvents && WorkEvents.burst) WorkEvents.burst();
         },
         function () { optimisticSubmit(unitId, body); }
       );
     };
+
+    root.querySelectorAll('.wk-grp-toggle').forEach(function (b) {
+      b.onclick = function () {
+        var k = b.dataset.grp;
+        state.expandedGroups[k] = !state.expandedGroups[k];
+        render();
+      };
+    });
 
     root.querySelectorAll('.wk-req-row').forEach(function (row) {
       row.onclick = function () {
