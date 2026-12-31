@@ -1,4 +1,4 @@
-// 作業層PWA 起動・ログイン切替・ログアウト・Service Worker登録
+// 作業層PWA 起動・ログイン切替・ログアウト・Service Worker登録・自動同期制御
 (function () {
   var $ = function (id) { return document.getElementById(id); };
   var VIEWS = ['bootView', 'loginView', 'appView'];
@@ -10,7 +10,18 @@
     });
   }
 
+  function setSyncChip(text, isLive) {
+    var el = $('headerSync');
+    if (!el) return;
+    el.textContent = text || '';
+    el.classList.toggle('hidden', !text);
+    el.classList.toggle('is-live', !!isLive);
+  }
+
   function showLogin(note) {
+    if (window.WorkEvents) window.WorkEvents.stop();
+    if (window.WorkLayer && window.WorkLayer.clearCache) window.WorkLayer.clearCache();
+    setSyncChip('', false);
     only('loginView');
     if ($('logoutBtn')) $('logoutBtn').classList.add('hidden');
     if ($('loginNote')) {
@@ -25,9 +36,23 @@
     only('appView');
     if ($('logoutBtn')) $('logoutBtn').classList.remove('hidden');
     if (window.WorkLayer) window.WorkLayer.open();
+    if (window.WorkEvents) {
+      window.WorkEvents.start({
+        onChange: function (ev) {
+          if (window.WorkLayer && window.WorkLayer.onRelayEvent) {
+            window.WorkLayer.onRelayEvent(ev);
+          }
+        },
+        onStatus: function (st) {
+          if (!st || !st.enabled) { setSyncChip('', false); return; }
+          if (st.state === 'live') setSyncChip('自動同期', true);
+          else if (st.state === 'retrying') setSyncChip('再接続中', false);
+        }
+      });
+    }
   }
 
-  window.App = { start: start, showLogin: showLogin };
+  window.App = { start: start, showLogin: showLogin, setSyncChip: setSyncChip };
 
   document.addEventListener('DOMContentLoaded', function () {
     if ($('headerVer') && typeof APP_VERSION !== 'undefined') {

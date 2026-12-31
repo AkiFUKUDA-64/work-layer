@@ -1,20 +1,21 @@
-// 作業層（複数AIへの指示・状態・承認・記憶共有を1画面で扱う2ペイン受信箱）
+// 作業層（複数AIへの指示・状態・承認・記憶共有を1画面で扱う2ペイン受信箱・v2）
 // ・画面構成: ホーム（左: 状態別依頼一覧 / 右: 詳細）、グループ（6分野）、承認箱（統合表示）、記録（履歴＋2D記憶グラフ）
-// ・スマホ下部4ボタンは「ホーム・グループ・承認箱・記録」。詳細は全画面表示。
+// ・スマホ下部4ボタンは「ホーム・グループ・承認箱・記録」。詳細は全画面シート表示。
 // ・右ペインは「判断を求める一文 → 根拠3行まで → 承認/修正/却下」の順に固定し、判断不要なら次の一手を表示。
 // ・承認箱は作業層ゲート＋既存ルール提案（変更前後比較＋送信前10秒取り消し）を表示。v78で削除したX投稿承認UIは復活させない（チャット承認が正）。
-// ・機械層表示は既存 ops_view と Ledger._judge / Ledger._observedStatus を流用（ai_aggregate.json は使わない）。
+// ・反応速度向上: 楽観的更新（失敗時自動ロールバック）＋骨格ローディング＋詳細キャッシュ＆不要再読み込み削減＋/events 自動同期。
+// ・機械層表示は既存 ops_view と WorkOps._judge / _observedStatus を流用（ai_aggregate.json は使わない）。
 // ・AI投稿・外部文章は必ず esc() でデータとして表示し、HTML実行しない。
 (function () {
   var $ = function (id) { return document.getElementById(id); };
   var FIELDS = ['窓口', '学習', '生活', '機械層', '経済', '開発'];
   var FIELD_COLOR = {
-    '窓口': '#2563eb',
-    '学習': '#0f766e',
-    '生活': '#b45309',
-    '機械層': '#dc2626',
+    '窓口': '#007aff',
+    '学習': '#0f8a78',
+    '生活': '#d97706',
+    '機械層': '#e03131',
     '経済': '#7c3aed',
-    '開発': '#334155'
+    '開発': '#48484a'
   };
   var STATUS_ORDER = ['あなた待ち', '停止', '確認中', '作業中', '振り分け待ち', '完了'];
   var STATUS_CLS = {
@@ -27,11 +28,24 @@
     '稼働': 'wk-st-ok'
   };
   var GATE_LABEL = { deploy: '本番反映', delete: '削除', send: '外部送信', purchase: '購入' };
+  var HOME_CACHE_KEY = 'worklayer_home_cache_v2';
+  var HOME_FRESH_MS = 20000;
+  var DETAIL_FRESH_MS = 15000;
+  var RECORDS_FRESH_MS = 20000;
   var ruleUndoMs = 10000;
+
+  var NAV_ICONS = {
+    home: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>',
+    groups: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/></svg>',
+    approvals: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>',
+    records: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>'
+  };
+  var REFRESH_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
 
   var state = {
     tab: 'home',            // home | groups | approvals | records
     home: null,             // wk_home
+    homeLoadedAt: 0,
     ops: null,              // wk_bridge_ops -> ops_view
     opsConnected: false,
     inbox: null,            // wk_bridge_rules -> { rules }
@@ -39,11 +53,14 @@
     selectedReqId: '',
     selectedUnitId: '',
     detail: null,           // wk_unit
+    detailCache: {},        // unitId -> { data, at, reqId }
     detailLoading: false,
     mobileDetailOpen: false,
     composerOpen: false,
     records: null,          // wk_records
     graph: null,            // wk_graph
+    recordsLoadedAt: 0,
+    recordsLoading: false,
     recFilter: 'all',       // all | done | rejected | stopped | events
     pendingRules: [],       // [{ id, label, yes, until, timer }] 送信前取り消し待ちのルール提案
     ruleSendQueue: [],      // 猶予満了後に順次送信する FIFO キュー（連続判断で2件目以降を落とさない）
@@ -51,11 +68,18 @@
     ruleSending: false,
     ruleBatchOk: [],        // 現バッチで成功したルール提案ラベル
     ruleBatchErr: [],       // 現バッチで失敗したルール提案メッセージ（後続成功で上書きしない）
-    busy: false,
+    syncing: false,         // 裏同期・送信中フラグ（UIを止めない）
+    actionQueue: [],        // 楽観的更新の順次送信FIFOキュー
+    actionRunning: false,
+    pendingRelayRefresh: false,
+    deferredRender: false,
     notice: null,           // { cls, text }
     loadErr: ''
   };
   var undoTick = null;
+  var inflightAll = null;
+  var inflightRecords = null;
+  var detailReqSeq = 0;
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -67,10 +91,20 @@
     return /^https:\/\//.test(String(u || '')) ? String(u) : '';
   }
 
+  function cloneJson(v) {
+    if (v == null) return v;
+    try { return JSON.parse(JSON.stringify(v)); } catch (e) { return v; }
+  }
+
   function fmtDt(iso) {
     if (!iso) return '—';
     var s = String(iso).replace('T', ' ');
     return s.length >= 16 ? s.slice(5, 16) : s;
+  }
+
+  function nowIsoLocal() {
+    var d = new Date(Date.now() + 9 * 3600000);
+    return d.toISOString().slice(0, 19) + '+09:00';
   }
 
   function isGateExpired(g) {
@@ -89,6 +123,103 @@
 
   function setNotice(text, cls) {
     state.notice = text ? { text: text, cls: cls || 'ok' } : null;
+  }
+
+  function isTypingInForm() {
+    var ae = document.activeElement;
+    if (!ae || !ae.id) return false;
+    return ae.id === 'wkSideInput' || ae.id === 'wkNewBody' || ae.id === 'wkDecComment';
+  }
+
+  function saveHomeCache(home) {
+    try {
+      if (home) sessionStorage.setItem(HOME_CACHE_KEY, JSON.stringify({ at: Date.now(), home: home }));
+    } catch (e) {}
+  }
+
+  function restoreHomeCache() {
+    try {
+      var raw = sessionStorage.getItem(HOME_CACHE_KEY);
+      if (!raw) return null;
+      var o = JSON.parse(raw);
+      if (o && o.home && typeof o.at === 'number' && (Date.now() - o.at) < 300000) {
+        return o.home;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function clearCache() {
+    state.home = null;
+    state.homeLoadedAt = 0;
+    state.detail = null;
+    state.detailCache = {};
+    state.records = null;
+    state.graph = null;
+    state.recordsLoadedAt = 0;
+    try { sessionStorage.removeItem(HOME_CACHE_KEY); } catch (e) {}
+  }
+
+  // ---------- 骨格ローディング HTML ----------
+  function skeletonListHtml() {
+    var out = '';
+    for (var i = 0; i < 5; i++) {
+      out += '<div class="wk-skel-row" aria-hidden="true">' +
+        '<div class="wk-skel wk-skel-line" style="width:' + (42 + (i % 3) * 14) + '%;height:13px"></div>' +
+        '<div class="wk-skel wk-skel-line" style="width:' + (88 - (i % 2) * 10) + '%"></div>' +
+        '<div class="wk-skel wk-skel-line" style="width:54%;margin-bottom:0"></div>' +
+      '</div>';
+    }
+    return '<div aria-busy="true" aria-label="依頼一覧を読み込み中">' + out + '</div>';
+  }
+
+  function skeletonDetailHtml() {
+    return '<div aria-busy="true" aria-label="詳細を読み込み中">' +
+      '<div class="wk-det-head">' +
+        '<div class="wk-skel wk-skel-title" style="width:52%"></div>' +
+        '<div class="wk-skel wk-skel-line" style="width:36%;margin-bottom:0"></div>' +
+      '</div>' +
+      '<div class="wk-skel wk-skel-box"></div>' +
+      '<div class="wk-skel wk-skel-box" style="height:84px"></div>' +
+      '<div class="wk-skel wk-skel-box" style="height:120px"></div>' +
+    '</div>';
+  }
+
+  function skeletonGroupsHtml() {
+    var cards = '';
+    for (var i = 0; i < 6; i++) {
+      cards += '<div class="wk-unit-card" style="pointer-events:none" aria-hidden="true">' +
+        '<div class="wk-skel wk-skel-title" style="width:62%;height:15px"></div>' +
+        '<div class="wk-skel wk-skel-line" style="width:45%"></div>' +
+        '<div class="wk-skel wk-skel-line" style="width:82%;margin-bottom:0"></div>' +
+      '</div>';
+    }
+    return '<div aria-busy="true" aria-label="グループを読み込み中"><div class="wk-unit-grid">' + cards + '</div></div>';
+  }
+
+  function skeletonApprovalsHtml() {
+    return '<div aria-busy="true" aria-label="承認箱を読み込み中">' +
+      '<div class="wk-skel wk-skel-box" style="height:130px"></div>' +
+      '<div class="wk-skel wk-skel-box" style="height:110px"></div>' +
+    '</div>';
+  }
+
+  function skeletonGraphHtml() {
+    return '<div aria-busy="true" aria-label="記憶グラフを読み込み中">' +
+      '<div class="wk-skel wk-skel-line" style="width:32%;margin-bottom:10px"></div>' +
+      '<div class="wk-skel wk-skel-graph"></div>' +
+    '</div>';
+  }
+
+  function skeletonRecordsHtml() {
+    var out = '';
+    for (var i = 0; i < 4; i++) {
+      out += '<div class="wk-skel-row" aria-hidden="true">' +
+        '<div class="wk-skel wk-skel-line" style="width:74%"></div>' +
+        '<div class="wk-skel wk-skel-line" style="width:48%;margin-bottom:0"></div>' +
+      '</div>';
+    }
+    return '<div aria-busy="true" aria-label="履歴を読み込み中">' + out + '</div>';
   }
 
   // ---------- 機械層判定（管理API連携 ops_view ＋ WorkOps._judge / _observedStatus） ----------
@@ -210,7 +341,6 @@
       if (!r || r.ok === false) {
         throw new Error((r && r.error) || 'ルール提案を処理できませんでした');
       }
-      // 成功した提案は即座に一覧から除外し、他件失敗時でも再押しできないようにする
       if (state.inbox && Array.isArray(state.inbox.rules)) {
         state.inbox.rules = state.inbox.rules.filter(function (x) { return x && x.id !== item.id; });
       }
@@ -220,7 +350,7 @@
         render();
         drainRuleSendQueue();
       } else if (!state.pendingRules.length && state.ruleBatchErr.length === 0) {
-        loadAll(true);
+        loadAll(true, { silent: true });
       } else {
         render();
       }
@@ -269,7 +399,7 @@
     return '<div class="wk-undo-bar" id="wkRuleUndoBar" role="status">' +
       '<span id="wkRuleUndoText">' + esc(last.label) + '…' + left + '秒' +
         (state.pendingRules.length > 1 ? '（ほか' + (state.pendingRules.length - 1) + '件）' : '') + '</span>' +
-      '<button type="button" class="wk-btn wk-btn-secondary wk-btn-sm" id="wkRuleUndoBtn">取り消す</button>' +
+      '<button type="button" class="wk-btn wk-btn-secondary wk-btn-sm" id="wkRuleUndoBtn" style="background:rgba(255,255,255,0.18);color:#fff">取り消す</button>' +
     '</div>';
   }
 
@@ -293,20 +423,37 @@
       '</tr>' + cols + '</table>';
   }
 
-  // ---------- API 読込 ----------
-  function loadAll(force) {
+  // ---------- API 読込（キャッシュ・重複排除・静かな裏更新） ----------
+  function loadAll(force, opts) {
+    opts = opts || {};
+    var silent = !!opts.silent;
+    if (!force && state.home && (Date.now() - state.homeLoadedAt) < HOME_FRESH_MS) {
+      return Promise.resolve(state.home);
+    }
+    if (!force && inflightAll) {
+      return inflightAll;
+    }
+
     state.loadErr = '';
-    render();
+    state.syncing = true;
+    if (!silent) render();
+    else updateSyncVisual();
+
     var pHome = window.api('wk_home', {}, { force: force === true });
     var pOps = window.api('wk_bridge_ops', {}, { force: force === true }).catch(function () { return { connected: false, ops: null }; });
     var pRules = window.api('wk_bridge_rules', {}, { force: force === true }).catch(function () { return { connected: false, rules: [] }; });
 
-    return Promise.all([pHome, pOps, pRules]).then(function (res) {
+    var req = Promise.all([pHome, pOps, pRules]).then(function (res) {
+      if (inflightAll === req) inflightAll = null;
+      state.syncing = false;
       state.home = res[0];
+      state.homeLoadedAt = Date.now();
+      saveHomeCache(state.home);
       state.opsConnected = !!(res[1] && res[1].connected);
       state.ops = (res[1] && res[1].ops) || null;
       state.rulesConnected = !!(res[2] && res[2].connected);
       state.inbox = { rules: (res[2] && Array.isArray(res[2].rules)) ? res[2].rules : [] };
+
       var reqs = (state.home && state.home.requests) || [];
       if (state.selectedReqId) {
         var still = reqs.some(function (r) { return r.id === state.selectedReqId; });
@@ -316,50 +463,122 @@
         state.selectedReqId = reqs[0].id;
         state.selectedUnitId = reqs[0].unit_id;
       }
-      render();
-      if (state.selectedUnitId) loadDetail(state.selectedUnitId, state.selectedReqId);
-      if (state.tab === 'records') loadRecordsAndGraph(force);
+
+      if (silent && isTypingInForm()) {
+        state.deferredRender = true;
+        updateSyncVisual();
+      } else {
+        render();
+      }
+
+      if (state.selectedUnitId) {
+        loadDetail(state.selectedUnitId, state.selectedReqId, {
+          force: force === true,
+          silent: silent || !!state.detailCache[state.selectedUnitId]
+        });
+      }
+      if (state.tab === 'records' && (force || !state.records)) {
+        loadRecordsAndGraph(force === true, { silent: silent });
+      }
+      return state.home;
     }, function (err) {
+      if (inflightAll === req) inflightAll = null;
+      state.syncing = false;
       if (err && err.auth && window.App) {
         App.showLogin('ログインの期限が切れました。もう一度ログインしてください。');
         return;
       }
-      state.loadErr = '作業層を読み込めませんでした: ' + (err && err.message || '');
-      render();
+      if (!silent || !state.home) {
+        state.loadErr = '作業層を読み込めませんでした: ' + (err && err.message || '');
+        render();
+      } else {
+        updateSyncVisual();
+      }
     });
+
+    inflightAll = req;
+    return req;
   }
 
-  function loadDetail(unitId, reqId) {
+  function loadDetail(unitId, reqId, opts) {
     if (!unitId) return Promise.resolve();
+    opts = opts || {};
     state.selectedUnitId = unitId;
     state.selectedReqId = reqId || '';
-    state.detailLoading = true;
-    render();
+
+    var cached = state.detailCache[unitId];
+    var fresh = cached && (Date.now() - cached.at) < DETAIL_FRESH_MS;
+    if (cached && cached.data) {
+      state.detail = cached.data;
+      state.detailLoading = false;
+      if (!opts.silent) render();
+      if (!opts.force && fresh) return Promise.resolve(cached.data);
+    } else {
+      state.detailLoading = true;
+      if (!opts.silent) render();
+    }
+
+    var seq = ++detailReqSeq;
     return window.api('wk_unit', { unit_id: unitId, request_id: reqId || '' }).then(function (d) {
+      state.detailCache[unitId] = { data: d, at: Date.now(), reqId: reqId || '' };
+      if (seq !== detailReqSeq && state.selectedUnitId !== unitId) return d;
       state.detail = d;
       state.detailLoading = false;
-      render();
+      if (opts.silent && isTypingInForm()) {
+        state.deferredRender = true;
+      } else {
+        render();
+      }
+      return d;
     }, function (err) {
-      state.detailLoading = false;
+      if (seq === detailReqSeq) state.detailLoading = false;
       if (err && err.auth && window.App) { App.showLogin('ログインの期限が切れました。もう一度ログインしてください。'); return; }
-      setNotice('詳細を読み込めませんでした: ' + (err && err.message || ''), 'error');
-      render();
+      if (!opts.silent || !cached) {
+        setNotice('詳細を読み込めませんでした: ' + (err && err.message || ''), 'error');
+        render();
+      }
     });
   }
 
-  function loadRecordsAndGraph(force) {
-    return Promise.all([
+  function loadRecordsAndGraph(force, opts) {
+    opts = opts || {};
+    if (!force && state.records && state.graph && (Date.now() - state.recordsLoadedAt) < RECORDS_FRESH_MS) {
+      return Promise.resolve();
+    }
+    if (!force && inflightRecords) return inflightRecords;
+
+    state.recordsLoading = !state.records || !state.graph;
+    if (state.recordsLoading && !opts.silent) render();
+
+    var req = Promise.all([
       window.api('wk_records', {}, { force: force === true }),
       window.api('wk_graph', {}, { force: force === true })
     ]).then(function (res) {
+      if (inflightRecords === req) inflightRecords = null;
       state.records = res[0];
       state.graph = res[1];
-      render();
+      state.recordsLoadedAt = Date.now();
+      state.recordsLoading = false;
+      if (state.tab === 'records') render();
     }, function (err) {
+      if (inflightRecords === req) inflightRecords = null;
+      state.recordsLoading = false;
       if (err && err.auth && window.App) { App.showLogin('ログインの期限が切れました。もう一度ログインしてください。'); return; }
-      setNotice('記録・記憶グラフを読み込めませんでした: ' + (err && err.message || ''), 'error');
-      render();
+      if (!opts.silent) {
+        setNotice('記録・記憶グラフを読み込めませんでした: ' + (err && err.message || ''), 'error');
+        render();
+      }
     });
+    inflightRecords = req;
+    return req;
+  }
+
+  function updateSyncVisual() {
+    var btn = $('wkReloadBtn');
+    if (btn) {
+      var ico = btn.querySelector('.wk-reload-ico');
+      if (ico) ico.classList.toggle('wk-spin', !!state.syncing);
+    }
   }
 
   // ---------- 画面描画：ヘッダ＆ナビ ----------
@@ -376,11 +595,14 @@
 
     var h = '<div class="wk-topbar">';
     h += '<div class="wk-stats">';
-    h += '<button type="button" class="wk-pill ' + (apprCount > 0 ? 'wk-pill-accent' : 'wk-pill-muted') + '" id="wkStatAppr">承認待ち <b>' + apprCount + '</b>件</button>';
-    h += '<span class="wk-pill ' + machPillCls + '" id="wkStatMach" title="' + esc(mach.reason || mach.label) + '">' + esc(machText) + '</span>';
+    h += '<button type="button" class="wk-pill ' + (apprCount > 0 ? 'wk-pill-accent' : 'wk-pill-muted') + '" id="wkStatAppr">' +
+      '<span class="wk-pill-dot" aria-hidden="true"></span>承認待ち <b>' + apprCount + '</b>件</button>';
+    h += '<span class="wk-pill ' + machPillCls + '" id="wkStatMach" title="' + esc(mach.reason || mach.label) + '">' +
+      '<span class="wk-pill-dot" aria-hidden="true"></span>' + esc(machText) + '</span>';
     h += '</div>';
     h += '<div class="wk-top-actions">';
-    h += '<button type="button" class="wk-tbtn" id="wkReloadBtn">更新</button>';
+    h += '<button type="button" class="wk-tbtn" id="wkReloadBtn" aria-label="最新の状態に更新">' +
+      '<span class="wk-reload-ico' + (state.syncing ? ' wk-spin' : '') + '" aria-hidden="true">' + REFRESH_ICON + '</span>更新</button>';
     if (stoppedGlobal) {
       h += '<button type="button" class="wk-tbtn wk-tbtn-resume" id="wkGlobalResumeBtn">全体再開</button>';
     } else {
@@ -414,8 +636,9 @@
     ];
     return '<nav class="' + cls + '" aria-label="作業層ナビ">' + tabs.map(function (t) {
       var on = state.tab === t.id ? ' on' : '';
+      var ico = '<span class="wk-nav-ico" aria-hidden="true">' + (NAV_ICONS[t.id] || '') + '</span>';
       var b = t.badge ? '<span class="wk-nav-badge">' + t.badge + '</span>' : '';
-      return '<button type="button" class="wk-nav-btn' + on + '" data-wktab="' + t.id + '">' + esc(t.label) + b + '</button>';
+      return '<button type="button" class="wk-nav-btn' + on + '" data-wktab="' + t.id + '">' + ico + '<span>' + esc(t.label) + '</span>' + b + '</button>';
     }).join('') + '</nav>';
   }
 
@@ -454,7 +677,7 @@
     h += composerHtml();
 
     if (!state.home) {
-      h += '<div class="wk-empty muted">読み込み中…</div>';
+      h += skeletonListHtml();
       return h + '</div>';
     }
     if (!reqs.length) {
@@ -468,13 +691,14 @@
       h += '<div class="wk-sec-head"><span class="wk-badge ' + (STATUS_CLS[st] || '') + '">' + esc(st) + '</span><span class="wk-sec-cnt">' + list.length + '件</span></div>';
       list.forEach(function (r) {
         var active = r.id === state.selectedReqId ? ' active' : '';
-        var fCol = FIELD_COLOR[r.field] || '#64748b';
-        h += '<button type="button" class="wk-req-row' + active + '" data-req="' + esc(r.id) + '" data-unit="' + esc(r.unit_id) + '">';
+        var optCls = r._optimistic ? ' is-optimistic' : '';
+        var fCol = FIELD_COLOR[r.field] || '#6e6e73';
+        h += '<button type="button" class="wk-req-row' + active + optCls + '" data-req="' + esc(r.id) + '" data-unit="' + esc(r.unit_id) + '">';
         h += '<div class="wk-req-top">' +
           '<span class="wk-fdot" style="background:' + fCol + '"></span>' +
           '<span class="wk-req-unit">' + esc(r.unit_name) + '</span>' +
           (r.stalled ? '<span class="wk-badge wk-st-stalled">停滞</span>' : '') +
-          '<span class="wk-req-time">' + esc(fmtDt(r.updated_at)) + '</span>' +
+          '<span class="wk-req-time">' + esc(r._optimistic ? '送信中…' : fmtDt(r.updated_at)) + '</span>' +
           '</div>';
         h += '<div class="wk-req-body">' + esc(r.body) + '</div>';
         h += '<div class="wk-req-meta">担当: ' + esc(r.assignee || '—') + ' ・ 次: ' + esc(r.next_step || '—') + '</div>';
@@ -589,7 +813,6 @@
     }
 
     if (req && req.status === 'あなた待ち') {
-      // 最新カードと本人確認待ちフラグで判断（使用済みカードや過去の期限切れ・無効カードで完了ボタンを消さない）
       var latestGate = gates.length ? gates[gates.length - 1] : null;
       var latestBad = !req.owner_confirm_waiting && latestGate &&
         (latestGate.status === '無効' || latestGate.status === '期限切れ' || isGateExpired(latestGate) || isGateTampered(latestGate));
@@ -667,11 +890,11 @@
       h += '<div class="wk-mob-bar"><button type="button" class="wk-btn wk-btn-ghost wk-btn-sm" id="wkCloseMobDetail">← 一覧へ</button><b>詳細</b></div>';
     }
     if (!state.selectedUnitId) {
-      h += '<div class="wk-empty muted">左の一覧から依頼またはグループを選んでください</div></div>';
+      h += (!state.home ? skeletonDetailHtml() : '<div class="wk-empty muted">左の一覧から依頼またはグループを選んでください</div>') + '</div>';
       return h;
     }
     if (state.detailLoading || !state.detail || state.detail.unit.id !== state.selectedUnitId) {
-      h += '<div class="wk-empty muted">詳細を読み込み中…</div></div>';
+      h += skeletonDetailHtml() + '</div>';
       return h;
     }
 
@@ -679,7 +902,7 @@
     var u = d.unit;
     var reqs = d.requests || [];
     var req = reqs.filter(function (r) { return r.id === state.selectedReqId; })[0] || reqs[0] || null;
-    var fCol = FIELD_COLOR[u.field] || '#64748b';
+    var fCol = FIELD_COLOR[u.field] || '#6e6e73';
 
     h += '<div class="wk-det-head">' +
       '<div class="wk-det-title-row">' +
@@ -761,16 +984,20 @@
   function groupsViewHtml() {
     var units = (state.home && state.home.units) || [];
     var h = '<div class="wk-groups-wrap" id="wkGroupsView">';
+    if (!state.home) {
+      h += skeletonGroupsHtml() + '</div>';
+      return h;
+    }
     if (!units.length) {
-      h += '<div class="wk-empty muted">単位を読み込み中…</div></div>';
+      h += '<div class="wk-empty muted">単位が登録されていません</div></div>';
       return h;
     }
     FIELDS.forEach(function (field) {
       var list = units.filter(function (u) { return u.field === field; });
       if (!list.length) return;
-      var col = FIELD_COLOR[field] || '#334155';
+      var col = FIELD_COLOR[field] || '#48484a';
       h += '<section class="wk-field-sec">';
-      h += '<h3 class="wk-field-h"><span class="wk-fdot" style="background:' + col + '"></span>' + esc(field) + ' <span class="muted small">(' + list.length + ')</span></h3>';
+      h += '<h3 class="wk-field-h"><span class="wk-fdot" style="background:' + col + '"></span>' + esc(field) + ' <span class="muted small tabular">(' + list.length + ')</span></h3>';
       h += '<div class="wk-unit-grid">';
       list.forEach(function (u) {
         var stCls = STATUS_CLS[u.display_status] || 'wk-st-ok';
@@ -797,6 +1024,9 @@
 
   // ---------- 画面描画：承認箱（作業層ゲート＋既存ルール提案。X投稿承認はv78方針維持で非表示） ----------
   function approvalsViewHtml() {
+    if (!state.home) {
+      return '<div class="wk-approvals" id="wkApprovalsView"><section class="wk-card">' + skeletonApprovalsHtml() + '</section></div>';
+    }
     var allPending = (state.home && state.home.pending_gates) || [];
     var activeCount = activePendingGates().length;
     var waitDone = (state.home && state.home.approved_waiting_done) || [];
@@ -804,7 +1034,6 @@
 
     var h = '<div class="wk-approvals" id="wkApprovalsView">';
 
-    // 1. 作業層の新規ゲート（期限切れは承認ボタン非表示）
     h += '<section class="wk-card"><h3 class="wk-card-h">作業層の承認ゲート <span class="wk-sec-cnt">' + activeCount + '件</span></h3>';
     if (!allPending.length) {
       h += '<div class="muted small">待ち状態の承認カードはありません</div>';
@@ -832,7 +1061,6 @@
     }
     h += '</section>';
 
-    // 2. 管理連携：ルール提案承認（管理API連携経由・変更前後比較＋送信前10秒取り消し）
     h += '<section class="wk-card"><h3 class="wk-card-h">管理連携：ルール提案承認 <span class="wk-sec-cnt">' + rules.length + '件</span></h3>';
     if (!state.rulesConnected) {
       h += '<div class="muted small">管理API未連携のためルール提案は未取得です（作業層の承認ゲートは単体で動作します）</div>';
@@ -858,7 +1086,7 @@
 
   // ---------- 画面描画：2D記憶グラフ ＋ 記録 ----------
   function memoryGraphHtml(g) {
-    if (!g) return '<div class="muted small">記憶グラフを読み込み中…</div>';
+    if (!g) return skeletonGraphHtml();
     var W = 640, H = 360;
     var cx = W / 2, cy = H / 2;
     var ais = g.ais || [];
@@ -877,17 +1105,21 @@
     });
 
     var svg = '<svg class="wk-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="2D記憶共有グラフ">';
+    svg += '<defs><filter id="wkNodeShadow" x="-30%" y="-30%" width="160%" height="160%">' +
+      '<feDropShadow dx="0" dy="3" stdDeviation="3.5" flood-color="#1d1d1f" flood-opacity="0.16"/>' +
+      '</filter></defs>';
+
     (g.ai_edges || []).forEach(function (e) {
       var pa = aiPos[e.a], pb = aiPos[e.b];
       if (!pa || !pb) return;
-      var sw = e.measured ? (1.5 + Math.min(1, e.strength || 0) * 6.5) : 1.2;
+      var sw = e.measured ? (1.8 + Math.min(1, e.strength || 0) * 6.2) : 1.25;
       var dash = e.measured ? '' : ' stroke-dasharray="4 4"';
-      var stroke = e.measured ? '#2563eb' : '#94a3b8';
+      var stroke = e.measured ? '#007aff' : '#aeb2ba';
       svg += '<line x1="' + pa.x.toFixed(1) + '" y1="' + pa.y.toFixed(1) + '" x2="' + pb.x.toFixed(1) + '" y2="' + pb.y.toFixed(1) +
-        '" stroke="' + stroke + '" stroke-width="' + sw.toFixed(1) + '" stroke-opacity="' + (e.measured ? '0.8' : '0.65') + '"' + dash + ' />';
+        '" stroke="' + stroke + '" stroke-width="' + sw.toFixed(1) + '" stroke-linecap="round" stroke-opacity="' + (e.measured ? '0.82' : '0.6') + '"' + dash + ' />';
       if (e.measured) {
         var mx = (pa.x + pb.x) / 2, my = (pa.y + pb.y) / 2;
-        svg += '<text x="' + mx.toFixed(1) + '" y="' + (my - 4).toFixed(1) + '" text-anchor="middle" font-size="11" fill="#1e3a8a" font-weight="700">' + esc(e.label) + '</text>';
+        svg += '<text x="' + mx.toFixed(1) + '" y="' + (my - 5).toFixed(1) + '" text-anchor="middle" font-size="11" fill="#0055b3" font-weight="700">' + esc(e.label) + '</text>';
       }
     });
 
@@ -896,21 +1128,21 @@
       if (!pa || !pm) return;
       var dash = e.measured ? '' : ' stroke-dasharray="2 3"';
       svg += '<line x1="' + pa.x.toFixed(1) + '" y1="' + pa.y.toFixed(1) + '" x2="' + pm.x.toFixed(1) + '" y2="' + pm.y.toFixed(1) +
-        '" stroke="#cbd5e1" stroke-width="1"' + dash + ' />';
+        '" stroke="#d1d1d6" stroke-width="1"' + dash + ' />';
     });
 
     mems.forEach(function (m) {
       var p = memPos[m.id];
-      var r = 6 + Math.min(5, m.ai_count || 0) * 2.5;
-      var fill = FIELD_COLOR[m.field] || '#64748b';
-      svg += '<g><circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + r.toFixed(1) + '" fill="' + fill + '" stroke="#fff" stroke-width="1.5">' +
+      var r = 6.5 + Math.min(5, m.ai_count || 0) * 2.4;
+      var fill = FIELD_COLOR[m.field] || '#6e6e73';
+      svg += '<g><circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + r.toFixed(1) + '" fill="' + fill + '" stroke="#fff" stroke-width="2">' +
         '<title>' + esc(m.id + ' (' + m.field + ') ' + m.summary + ' / 使用AI数:' + m.ai_count) + '</title></circle>' +
-        '<text x="' + p.x.toFixed(1) + '" y="' + (p.y + r + 11).toFixed(1) + '" text-anchor="middle" font-size="10" fill="#334155">' + esc(m.id) + '</text></g>';
+        '<text x="' + p.x.toFixed(1) + '" y="' + (p.y + r + 12).toFixed(1) + '" text-anchor="middle" font-size="10" fill="#48484a" font-weight="600">' + esc(m.id) + '</text></g>';
     });
 
     ais.forEach(function (a) {
       var p = aiPos[a.id];
-      svg += '<g><circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="22" fill="#0f172a" stroke="#fff" stroke-width="2">' +
+      svg += '<g filter="url(#wkNodeShadow)"><circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="23" fill="#1d1d1f" stroke="#fff" stroke-width="2.2">' +
         '<title>' + esc(a.name + ' / 所属単位:' + (a.units || []).length) + '</title></circle>' +
         '<text x="' + p.x.toFixed(1) + '" y="' + (p.y + 4).toFixed(1) + '" text-anchor="middle" font-size="11" fill="#fff" font-weight="700">' + esc(a.name.slice(0, 6)) + '</text></g>';
     });
@@ -949,11 +1181,11 @@
     }).join('') + '</div>';
 
     if (!rec) {
-      h += '<div class="muted small">履歴を読み込み中…</div>';
+      h += skeletonRecordsHtml();
     } else if (state.recFilter === 'events') {
       var evs = rec.events || [];
       h += evs.length ? ('<ul class="wk-hist-list">' + evs.map(function (e) {
-        return '<li><span class="muted small">' + esc(fmtDt(e.at)) + '</span> <b>' + esc(e.actor) + '</b> [' + esc(e.unit_id) + '] ' + esc(e.what) + '</li>';
+        return '<li><span class="muted small tabular">' + esc(fmtDt(e.at)) + '</span> <b>' + esc(e.actor) + '</b> [' + esc(e.unit_id) + '] ' + esc(e.what) + '</li>';
       }).join('') + '</ul>') : '<div class="muted small">出来事はまだありません</div>';
     } else {
       var items = [];
@@ -970,7 +1202,7 @@
         items.push({ at: a.used_at || a.expires_at, badge: a.status, cls: a.status === '却下' || a.status === '無効' ? 'wk-st-stop' : 'wk-st-done', title: (GATE_LABEL[a.kind] || a.kind) + '：' + a.target, sub: a.what_changes });
       });
       h += items.length ? ('<ul class="wk-hist-list">' + items.map(function (it) {
-        return '<li><span class="wk-badge ' + it.cls + '">' + esc(it.badge) + '</span> <b>' + esc(it.title) + '</b> <span class="muted small">' + esc(fmtDt(it.at)) + '</span>' +
+        return '<li><span class="wk-badge ' + it.cls + '">' + esc(it.badge) + '</span> <b>' + esc(it.title) + '</b> <span class="muted small tabular">' + esc(fmtDt(it.at)) + '</span>' +
           (it.sub ? '<div class="muted small">' + esc(it.sub) + '</div>' : '') + '</li>';
       }).join('') + '</ul>') : '<div class="muted small">該当する履歴はありません</div>';
     }
@@ -978,10 +1210,13 @@
     return h;
   }
 
-  // ---------- 全体描画＆イベント結線 ----------
+  // ---------- 全体描画（スクロール位置維持）＆イベント結線 ----------
   function render() {
     var root = $('workPage');
     if (!root) return;
+    var leftScroll = $('wkLeftPane') ? $('wkLeftPane').scrollTop : 0;
+    var rightScroll = $('wkRightPane') ? $('wkRightPane').scrollTop : 0;
+
     var bodyHtml = '';
     if (state.tab === 'home') bodyHtml = homeViewHtml();
     else if (state.tab === 'groups') bodyHtml = groupsViewHtml();
@@ -989,30 +1224,303 @@
     else if (state.tab === 'records') bodyHtml = recordsViewHtml();
 
     root.innerHTML = topBarHtml() + navHtml('wk-nav-top') + '<div class="wk-body">' + bodyHtml + '</div>' + navHtml('wk-nav-bottom');
+    if ($('wkLeftPane') && leftScroll) $('wkLeftPane').scrollTop = leftScroll;
+    if ($('wkRightPane') && rightScroll) $('wkRightPane').scrollTop = rightScroll;
+    state.deferredRender = false;
     bindEvents(root);
   }
 
+  // ---------- 楽観的更新パッチ群（操作直後に画面へ即時反映し、失敗時は自動ロールバック） ----------
+  function optimisticGlobalStop(active, reason) {
+    if (!state.home) return;
+    state.home.global_stop = active ? { active: true, reason: reason || '画面から全体停止', at: nowIsoLocal() } : { active: false };
+  }
+
+  function optimisticUnitStop(uid, stopped, reason) {
+    if (state.home && Array.isArray(state.home.units)) {
+      state.home.units.forEach(function (u) {
+        if (u && u.id === uid) {
+          u.status = stopped ? '停止' : '稼働';
+          u.display_status = stopped ? '停止' : '稼働';
+          u.stop_reason = stopped ? (reason || '画面から手動停止') : '';
+        }
+      });
+    }
+    if (state.home && Array.isArray(state.home.requests)) {
+      state.home.requests.forEach(function (r) {
+        if (r && r.unit_id === uid && r.status !== '完了') {
+          r.status = stopped ? '停止' : '作業中';
+        }
+      });
+    }
+    if (state.detail && state.detail.unit && state.detail.unit.id === uid) {
+      state.detail.unit.status = stopped ? '停止' : '稼働';
+      state.detail.unit.stop_reason = stopped ? (reason || '画面から手動停止') : '';
+      (state.detail.requests || []).forEach(function (r) {
+        if (r && r.status !== '完了') r.status = stopped ? '停止' : '作業中';
+      });
+      state.detailCache[uid] = { data: state.detail, at: Date.now(), reqId: state.selectedReqId };
+    }
+  }
+
+  function optimisticSubmit(unitId, body) {
+    if (!state.home) return;
+    var u = (state.home.units || []).filter(function (x) { return x && x.id === unitId; })[0];
+    var solo = u && (u.assignees || []).length === 1;
+    var tmpId = 'tmp_' + Date.now();
+    var now = nowIsoLocal();
+    var reqObj = {
+      id: tmpId,
+      unit_id: unitId,
+      unit_name: u ? u.name : unitId,
+      field: u ? u.field : '',
+      body: body,
+      status: solo ? '作業中' : '振り分け待ち',
+      assignee: solo ? u.assignees[0] : 'ムニン',
+      next_step: solo ? (u.assignees[0] + 'が着手待ち') : 'ムニンの振り分け待ち',
+      waiting_for: solo ? u.assignees[0] : 'ムニン',
+      updated_at: now,
+      gates: [],
+      _optimistic: true
+    };
+    state.home.requests = [reqObj].concat(state.home.requests || []);
+    state.composerOpen = false;
+    state.selectedUnitId = unitId;
+    state.selectedReqId = tmpId;
+    if (state.detail && state.detail.unit && state.detail.unit.id === unitId) {
+      state.detail.requests = [reqObj].concat(state.detail.requests || []);
+      state.detail.events = (state.detail.events || []).concat([{ at: now, actor: '本人', what: '依頼登録: ' + body }]);
+      state.detailCache[unitId] = { data: state.detail, at: Date.now(), reqId: tmpId };
+    }
+  }
+
+  function optimisticDecide(aid, decision) {
+    var gateCopy = null;
+    if (state.home && Array.isArray(state.home.pending_gates)) {
+      state.home.pending_gates = state.home.pending_gates.filter(function (g) {
+        if (g && g.id === aid) { gateCopy = cloneJson(g); return false; }
+        return true;
+      });
+    }
+    var newStatus = decision === 'approve' ? '承認済み' : (decision === 'revise' ? '修正依頼' : '却下');
+    if (gateCopy && decision === 'approve' && gateCopy.kind !== 'deploy' && state.home) {
+      gateCopy.status = '承認済み';
+      gateCopy.kind_label = GATE_LABEL[gateCopy.kind] || gateCopy.kind;
+      state.home.approved_waiting_done = [gateCopy].concat(state.home.approved_waiting_done || []);
+    }
+    var rid = gateCopy ? gateCopy.request_id : '';
+    var reqNewStatus = decision === 'approve' ? (gateCopy && gateCopy.kind === 'deploy' ? '作業中' : 'あなた待ち')
+      : (decision === 'revise' ? '作業中' : '完了');
+    if (rid && state.home && Array.isArray(state.home.requests)) {
+      state.home.requests.forEach(function (r) {
+        if (r && r.id === rid) r.status = reqNewStatus;
+      });
+    }
+    if (state.detail && Array.isArray(state.detail.requests)) {
+      state.detail.requests.forEach(function (r) {
+        (r.gates || []).forEach(function (g) {
+          if (g && g.id === aid) {
+            g.status = newStatus;
+            if (r.id === rid || !rid) r.status = reqNewStatus;
+          }
+        });
+      });
+      if (state.detail.unit) state.detailCache[state.detail.unit.id] = { data: state.detail, at: Date.now(), reqId: state.selectedReqId };
+    }
+  }
+
+  function optimisticDone(aid, rid) {
+    if (state.home && Array.isArray(state.home.approved_waiting_done) && aid) {
+      state.home.approved_waiting_done = state.home.approved_waiting_done.filter(function (g) { return g && g.id !== aid; });
+    }
+    if (state.home && Array.isArray(state.home.requests) && rid) {
+      state.home.requests.forEach(function (r) {
+        if (r && r.id === rid) {
+          r.status = '完了';
+          r.owner_confirm_waiting = false;
+          r.next_step = '完了';
+          r.updated_at = nowIsoLocal();
+        }
+      });
+    }
+    if (state.detail && Array.isArray(state.detail.requests)) {
+      state.detail.requests.forEach(function (r) {
+        if (r && (!rid || r.id === rid)) {
+          r.status = '完了';
+          r.owner_confirm_waiting = false;
+          r.next_step = '完了';
+          (r.gates || []).forEach(function (g) {
+            if (g && aid && g.id === aid) { g.status = '使用済み'; g.used_at = nowIsoLocal(); }
+          });
+        }
+      });
+      state.detail.events = (state.detail.events || []).concat([{ at: nowIsoLocal(), actor: '本人', what: '完了として確定' }]);
+      if (state.detail.unit) state.detailCache[state.detail.unit.id] = { data: state.detail, at: Date.now(), reqId: state.selectedReqId };
+    }
+  }
+
+  function optimisticAssignOrReopen(rid, assignee, reopen) {
+    if (state.home) {
+      if (reopen) {
+        state.home.pending_gates = (state.home.pending_gates || []).filter(function (g) { return g && g.request_id !== rid; });
+        state.home.approved_waiting_done = (state.home.approved_waiting_done || []).filter(function (g) { return g && g.request_id !== rid; });
+      }
+      (state.home.requests || []).forEach(function (r) {
+        if (r && r.id === rid) {
+          r.status = assignee ? '作業中' : '振り分け待ち';
+          if (assignee) r.assignee = assignee;
+          r.owner_confirm_waiting = false;
+          r.next_step = assignee ? (assignee + 'が作業中') : 'ムニンの振り分け待ち';
+          r.updated_at = nowIsoLocal();
+        }
+      });
+    }
+    if (state.detail && Array.isArray(state.detail.requests)) {
+      state.detail.requests.forEach(function (r) {
+        if (r && r.id === rid) {
+          r.status = assignee ? '作業中' : '振り分け待ち';
+          if (assignee) r.assignee = assignee;
+          r.owner_confirm_waiting = false;
+          r.next_step = assignee ? (assignee + 'が作業中') : 'ムニンの振り分け待ち';
+          if (reopen) {
+            r.gates = (r.gates || []).map(function (g) {
+              if (g && (g.status === '待ち' || g.status === '承認済み' || g.status === '無効' || g.status === '期限切れ')) {
+                var c = cloneJson(g);
+                c.status = '取消済み';
+                c.tampered = false;
+                c.integrity_ok = true;
+                return c;
+              }
+              return g;
+            });
+          }
+        }
+      });
+      if (state.detail.unit) state.detailCache[state.detail.unit.id] = { data: state.detail, at: Date.now(), reqId: state.selectedReqId };
+    }
+  }
+
+  // ---------- 順次実行FIFOミューテーションキュー（楽観的更新＋ロールバック＋集約再同期） ----------
+  function runAction(fn, okMsg, after, optimisticFn) {
+    var snapshot = optimisticFn ? {
+      home: cloneJson(state.home),
+      detail: cloneJson(state.detail),
+      selectedReqId: state.selectedReqId,
+      selectedUnitId: state.selectedUnitId,
+      composerOpen: state.composerOpen
+    } : null;
+
+    if (optimisticFn) {
+      try { optimisticFn(); } catch (e) {}
+      setNotice(okMsg, 'ok');
+      state.syncing = true;
+      render();
+    }
+
+    state.actionQueue.push({
+      fn: fn,
+      okMsg: okMsg,
+      after: after,
+      snapshot: snapshot
+    });
+    drainActionQueue();
+  }
+
+  function drainActionQueue() {
+    if (state.actionRunning || !state.actionQueue.length) return;
+    var job = state.actionQueue.shift();
+    state.actionRunning = true;
+    state.syncing = true;
+    updateSyncVisual();
+
+    job.fn().then(function (res) {
+      state.actionRunning = false;
+      if (res && res.ok === false) {
+        if (job.snapshot) rollbackSnapshot(job.snapshot);
+        setNotice(res.error || '処理に失敗しました', 'error');
+        state.syncing = state.actionQueue.length > 0;
+        render();
+        if (state.actionQueue.length) drainActionQueue();
+        return;
+      }
+      if (job.after) job.after(res);
+      setNotice(job.okMsg, 'ok');
+      if (state.actionQueue.length) {
+        drainActionQueue();
+      } else {
+        // キューが空になった時点で1回だけ静かにサーバー正本と照合（不要な連続再読み込みを削減）
+        state.detailCache = {};
+        state.recordsLoadedAt = 0;
+        state.pendingRelayRefresh = false;
+        loadAll(true, { silent: true });
+      }
+    }, function (err) {
+      state.actionRunning = false;
+      if (err && err.auth && window.App) {
+        state.actionQueue = [];
+        state.syncing = false;
+        App.showLogin('ログインの期限が切れました。もう一度ログインしてください。');
+        return;
+      }
+      if (job.snapshot) rollbackSnapshot(job.snapshot);
+      setNotice((err && err.message) || '処理に失敗しました', 'error');
+      state.syncing = state.actionQueue.length > 0;
+      render();
+      if (state.actionQueue.length) drainActionQueue();
+    });
+  }
+
+  function rollbackSnapshot(snap) {
+    state.home = snap.home;
+    state.detail = snap.detail;
+    state.selectedReqId = snap.selectedReqId;
+    state.selectedUnitId = snap.selectedUnitId;
+    state.composerOpen = snap.composerOpen;
+    if (state.detail && state.detail.unit) {
+      state.detailCache[state.detail.unit.id] = { data: state.detail, at: Date.now(), reqId: state.selectedReqId };
+    }
+  }
+
+  // ---------- イベント結線 ----------
   function bindEvents(root) {
     root.querySelectorAll('[data-wktab]').forEach(function (btn) {
       btn.onclick = function () {
-        state.tab = btn.dataset.wktab;
+        var nextTab = btn.dataset.wktab;
+        state.tab = nextTab;
         state.mobileDetailOpen = false;
         render();
-        if (state.tab === 'records') loadRecordsAndGraph(false);
-        if (state.tab === 'approvals') loadAll(false);
+        if (nextTab === 'records') loadRecordsAndGraph(false);
+        else if (nextTab === 'approvals') loadAll(false, { silent: !!state.home });
       };
     });
 
     if ($('wkStatAppr')) $('wkStatAppr').onclick = function () { state.tab = 'approvals'; state.mobileDetailOpen = false; render(); };
-    if ($('wkReloadBtn')) $('wkReloadBtn').onclick = function () { state.ruleBatchOk = []; state.ruleBatchErr = []; setNotice(''); loadAll(true); };
+    if ($('wkReloadBtn')) $('wkReloadBtn').onclick = function () {
+      state.ruleBatchOk = [];
+      state.ruleBatchErr = [];
+      state.detailCache = {};
+      state.recordsLoadedAt = 0;
+      setNotice('');
+      loadAll(true);
+    };
     if ($('wkRuleUndoBtn')) $('wkRuleUndoBtn').onclick = undoLastRuleDecision;
 
     if ($('wkGlobalStopBtn')) $('wkGlobalStopBtn').onclick = function () {
       if (!window.confirm('作業層の受け渡しを全体停止しますか？（課題同期などのタイマーは継続します）')) return;
-      runAction(function () { return window.api('wk_stop', { scope: 'global', reason: '画面から全体停止' }); }, '作業層を全体停止しました');
+      runAction(
+        function () { return window.api('wk_stop', { scope: 'global', reason: '画面から全体停止' }); },
+        '作業層を全体停止しました',
+        null,
+        function () { optimisticGlobalStop(true, '画面から全体停止'); }
+      );
     };
     var resumeFn = function () {
-      runAction(function () { return window.api('wk_resume', { scope: 'global' }); }, '全体停止を再開しました');
+      runAction(
+        function () { return window.api('wk_resume', { scope: 'global' }); },
+        '全体停止を再開しました',
+        null,
+        function () { optimisticGlobalStop(false); }
+      );
     };
     if ($('wkGlobalResumeBtn')) $('wkGlobalResumeBtn').onclick = resumeFn;
     if ($('wkBannerResumeBtn')) $('wkBannerResumeBtn').onclick = resumeFn;
@@ -1023,13 +1531,18 @@
       var unitId = ($('wkNewUnit') && $('wkNewUnit').value) || '';
       var body = ($('wkNewBody') && $('wkNewBody').value || '').trim();
       if (!body) { setNotice('依頼内容を入力してください', 'error'); render(); return; }
-      runAction(function () { return window.api('wk_submit', { unit_id: unitId, body: body }); }, '依頼を登録しました', function (res) {
-        state.composerOpen = false;
-        if (res && res.request) {
-          state.selectedUnitId = res.request.unit_id;
-          state.selectedReqId = res.request.id;
-        }
-      });
+      runAction(
+        function () { return window.api('wk_submit', { unit_id: unitId, body: body }); },
+        '依頼を登録しました',
+        function (res) {
+          state.composerOpen = false;
+          if (res && res.request) {
+            state.selectedUnitId = res.request.unit_id;
+            state.selectedReqId = res.request.id;
+          }
+        },
+        function () { optimisticSubmit(unitId, body); }
+      );
     };
 
     root.querySelectorAll('.wk-req-row').forEach(function (row) {
@@ -1058,25 +1571,45 @@
       var uid = $('wkSideSend').dataset.uid;
       var body = ($('wkSideInput') && $('wkSideInput').value || '').trim();
       if (!body) { setNotice('指示内容を入力してください', 'error'); render(); return; }
-      runAction(function () { return window.api('wk_submit', { unit_id: uid, body: body }); }, '指示を送信しました', function (res) {
-        if (res && res.request) state.selectedReqId = res.request.id;
-      });
+      runAction(
+        function () { return window.api('wk_submit', { unit_id: uid, body: body }); },
+        '指示を送信しました',
+        function (res) {
+          if (res && res.request) state.selectedReqId = res.request.id;
+        },
+        function () { optimisticSubmit(uid, body); }
+      );
     };
 
     if ($('wkAssignBtn')) $('wkAssignBtn').onclick = function () {
       var rid = $('wkAssignBtn').dataset.rid;
       var asg = $('wkAssignSel') ? $('wkAssignSel').value : '';
-      runAction(function () { return window.api('wk_assign', { request_id: rid, assignee: asg }); }, asg + ' へ振り分けました');
+      runAction(
+        function () { return window.api('wk_assign', { request_id: rid, assignee: asg }); },
+        asg + ' へ振り分けました',
+        null,
+        function () { optimisticAssignOrReopen(rid, asg, false); }
+      );
     };
 
     if ($('wkUnitStopBtn')) $('wkUnitStopBtn').onclick = function () {
       var uid = $('wkUnitStopBtn').dataset.uid;
       if (!window.confirm('この単位を停止しますか？')) return;
-      runAction(function () { return window.api('wk_stop', { scope: 'unit', unit_id: uid, reason: '画面から手動停止' }); }, '単位を停止しました');
+      runAction(
+        function () { return window.api('wk_stop', { scope: 'unit', unit_id: uid, reason: '画面から手動停止' }); },
+        '単位を停止しました',
+        null,
+        function () { optimisticUnitStop(uid, true, '画面から手動停止'); }
+      );
     };
     if ($('wkUnitResumeBtn')) $('wkUnitResumeBtn').onclick = function () {
       var uid = $('wkUnitResumeBtn').dataset.uid;
-      runAction(function () { return window.api('wk_resume', { scope: 'unit', unit_id: uid }); }, '単位を再開しました');
+      runAction(
+        function () { return window.api('wk_resume', { scope: 'unit', unit_id: uid }); },
+        '単位を再開しました',
+        null,
+        function () { optimisticUnitStop(uid, false); }
+      );
     };
 
     root.querySelectorAll('[data-decide]').forEach(function (btn) {
@@ -1084,38 +1617,59 @@
         var dec = btn.dataset.decide, aid = btn.dataset.aid, hash = btn.dataset.hash;
         var comment = ($('wkDecComment') && $('wkDecComment').value || '').trim();
         var lbl = dec === 'approve' ? '承認しました' : (dec === 'revise' ? '修正依頼を送りました' : '却下しました');
-        runAction(function () {
-          return window.api('wk_decide', { approval_id: aid, decision: dec, hash: hash, comment: comment });
-        }, lbl);
+        runAction(
+          function () { return window.api('wk_decide', { approval_id: aid, decision: dec, hash: hash, comment: comment }); },
+          lbl,
+          null,
+          function () { optimisticDecide(aid, dec); }
+        );
       };
     });
 
     if ($('wkDoneBtn')) $('wkDoneBtn').onclick = function () {
       var b = $('wkDoneBtn');
-      runAction(function () {
-        return window.api('wk_done', { approval_id: b.dataset.aid, request_id: b.dataset.rid, hash: b.dataset.hash || '' });
-      }, '実行済みとして完了しました');
+      var aid = b.dataset.aid, rid = b.dataset.rid, hash = b.dataset.hash || '';
+      runAction(
+        function () { return window.api('wk_done', { approval_id: aid, request_id: rid, hash: hash }); },
+        '実行済みとして完了しました',
+        null,
+        function () { optimisticDone(aid, rid); }
+      );
     };
     if ($('wkOwnerConfirmDoneBtn')) $('wkOwnerConfirmDoneBtn').onclick = function () {
       var b = $('wkOwnerConfirmDoneBtn');
-      runAction(function () { return window.api('wk_done', { request_id: b.dataset.rid }); }, '確認済みとして完了しました');
+      var rid = b.dataset.rid;
+      runAction(
+        function () { return window.api('wk_done', { request_id: rid }); },
+        '確認済みとして完了しました',
+        null,
+        function () { optimisticDone('', rid); }
+      );
     };
     root.querySelectorAll('[data-done-aid]').forEach(function (btn) {
       btn.onclick = function () {
-        runAction(function () {
-          return window.api('wk_done', { approval_id: btn.dataset.doneAid, request_id: btn.dataset.doneRid, hash: btn.dataset.doneHash || '' });
-        }, '実行済みとして完了しました');
+        var aid = btn.dataset.doneAid, rid = btn.dataset.doneRid, hash = btn.dataset.doneHash || '';
+        runAction(
+          function () { return window.api('wk_done', { approval_id: aid, request_id: rid, hash: hash }); },
+          '実行済みとして完了しました',
+          null,
+          function () { optimisticDone(aid, rid); }
+        );
       };
     });
 
     root.querySelectorAll('[data-reopen-rid]').forEach(function (btn) {
       btn.onclick = function () {
         var rid = btn.dataset.reopenRid;
-        runAction(function () { return window.api('wk_assign', { request_id: rid, reopen: true, reopen_expired: true }); }, '依頼を再作業へ戻しました');
+        runAction(
+          function () { return window.api('wk_assign', { request_id: rid, reopen: true, reopen_expired: true }); },
+          '依頼を再作業へ戻しました',
+          null,
+          function () { optimisticAssignOrReopen(rid, '', true); }
+        );
       };
     });
 
-    // 既存 ルール提案承認（送信前10秒取り消し付き・既存API rule_proposal_decide のみ呼出）
     root.querySelectorAll('[data-rp-id]').forEach(function (btn) {
       btn.onclick = function () {
         var id = btn.dataset.rpId, yes = btn.dataset.rpYes === '1';
@@ -1126,6 +1680,16 @@
 
     root.querySelectorAll('[data-recf]').forEach(function (btn) {
       btn.onclick = function () { state.recFilter = btn.dataset.recf; render(); };
+    });
+
+    // 入力欄からフォーカスが外れたら、保留中の裏更新描画を反映
+    ['wkSideInput', 'wkNewBody', 'wkDecComment'].forEach(function (id) {
+      var el = $(id);
+      if (el) {
+        el.addEventListener('blur', function () {
+          if (state.deferredRender) render();
+        });
+      }
     });
 
     var copyText = function (url) {
@@ -1146,33 +1710,34 @@
     if ($('wkCopyClaude')) $('wkCopyClaude').onclick = function () { copyText('https://claude.ai/new'); };
   }
 
-  function runAction(fn, okMsg, after) {
-    if (state.busy) return;
-    state.busy = true;
-    fn().then(function (res) {
-      state.busy = false;
-      if (res && res.ok === false) {
-        setNotice((res.error) || '処理に失敗しました', 'error');
-        render();
-        return;
-      }
-      if (after) after(res);
-      setNotice(okMsg, 'ok');
-      return loadAll(true);
-    }, function (err) {
-      state.busy = false;
-      if (err && err.auth && window.App) { App.showLogin('ログインの期限が切れました。もう一度ログインしてください。'); return; }
-      setNotice((err && err.message) || '処理に失敗しました', 'error');
-      render();
-    });
+  function onRelayEvent() {
+    if (state.actionRunning || state.actionQueue.length) {
+      state.pendingRelayRefresh = true;
+      return;
+    }
+    state.detailCache = {};
+    state.homeLoadedAt = 0;
+    state.recordsLoadedAt = 0;
+    loadAll(true, { silent: true, fromEvents: true });
   }
 
   window.WorkLayer = {
     open: function () {
       state.mobileDetailOpen = false;
       setNotice('');
+      if (!state.home) {
+        var cached = restoreHomeCache();
+        if (cached) {
+          state.home = cached;
+          render();
+          loadAll(true, { silent: true });
+          return;
+        }
+      }
       loadAll(false);
     },
+    clearCache: clearCache,
+    onRelayEvent: onRelayEvent,
     _computeMachineSummary: computeMachineSummary,
     _setRuleUndoMs: function (ms) { ruleUndoMs = Math.max(0, Number(ms) || 0); }
   };
