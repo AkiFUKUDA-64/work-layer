@@ -81,10 +81,11 @@ var WK_AI_PROP_ALIASES = {
 // code_only: コード制作だけに使う。動くのは、本人が名指ししたときか、ムニンがコード制作と判断して振り分けたときだけ。
 // as_is: Gemini／Claudeとしての仕事（調査・文案・相談など）をする席。使えないときは代用せず、使えないと表示する。
 // pair: コード制作の席がいる単位に必ず加える相手の席（wkParseAssignees_）。
+// via: 常駐サーバーから起動しない席。board = 掲示板で呼ぶ（別アカウントのMuse）、app = 本人のClaudeアプリが答える
 var WK_AI_SEATS = {
-  'ムニン': { label: 'ムニン', role: '振り分けと相談' },
+  'ムニン': { label: 'ムニン', via: 'board', role: '振り分けと相談' },
   'フギン': { label: 'フギン', role: '実行と検証' },
-  'Claude': { label: 'Claude席', as_is: true, role: 'Claudeとしての調査・文案・相談' },
+  'Claude': { label: 'Claude席', via: 'app', as_is: true, role: 'Claudeとしての調査・文案・相談' },
   'Claude Code': { label: 'Claude Code', code_only: true, pair: 'Claude', role: 'コード制作専用' },
   'Gemini': { label: 'Gemini席', as_is: true, role: 'Geminiとしての調査・文案・相談' },
   'Antigravity': { label: 'Antigravity', code_only: true, pair: 'Gemini', role: 'コード制作専用' },

@@ -11,7 +11,8 @@ const MAX_HOST_MESSAGE = 512 * 1024;
  * 常駐サーバー側の確認が古い・緩い場合でも、ここで使えない扱いにする。
  */
 function seatGuard(a) {
-  if (a.ai === 'Claude') return { ...a, ready: false, note: 'PCから起動できるのはClaude Codeだけのため、Claudeとしては使えません' };
+  if (a.ai === 'ムニン') return { ...a, ready: false, note: '掲示板で呼びます' };
+  if (a.ai === 'Claude' && a.ready && a.launch !== 'Claude API') return { ...a, ready: false, note: '起動先がClaude Codeのため、Claudeとしては使えません' };
   if (a.ai === 'Gemini' && a.ready && a.launch !== 'gemini') return { ...a, ready: false, note: '起動先がGemini CLIだと確かめられません' };
   return a;
 }
@@ -56,7 +57,22 @@ export class WorkLedger extends DurableObject {
   // ---------- 常駐サーバー ----------
   hostSocket() { return this.ctx.getWebSockets().find((ws) => (ws.deserializeAttachment() || {}).role === 'host') || null; }
   agents() { const ws = this.hostSocket(); return ws ? ws.deserializeAttachment().agents : []; }
-  agentsFrame() { return { type: 'agents', online: !!this.hostSocket(), agents: this.agents() }; }
+  /** 画面に見せる席。常駐サーバーから起動しない席（掲示板・Claudeアプリ）も加える */
+  agentsFrame() {
+    const list = this.agents();
+    for (const { ai, via, ready } of this.engine.viaSeats()) {
+      const i = list.findIndex((a) => a.ai === ai);
+      if (i >= 0 && list[i].ready) continue; // 常駐サーバーから直接動かせるなら、そちらを使う
+      const a = { ai, via, ready, note: ready ? '' : '作業層にこの席の鍵が登録されていません', launch: via === 'board' ? '掲示板' : 'Claudeアプリ' };
+      if (i >= 0) list[i] = a; else list.push(a);
+    }
+    return { type: 'agents', online: !!this.hostSocket(), agents: list };
+  }
+  /** アプリの入口（/mcp）を使える席の名前。鍵が違えば '' */
+  appSeat(key) {
+    const who = this.engine.principal({ wkey: key });
+    return who && who.role === 'ai' && this.engine.chat.via(who.name) ? who.name : '';
+  }
   toHost(list) {
     const ws = list && list.length ? this.hostSocket() : null;
     if (ws) list.forEach((m) => send(ws, m));

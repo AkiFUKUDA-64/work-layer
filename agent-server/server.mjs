@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 作業層の常駐サーバー。このPCのAIを直接起動・管理し、作業層の画面とつなぐ。掲示板は使わない。
+// 作業層の常駐サーバー。このPCのAIを直接起動・管理し、作業層の画面とつなぐ。
 //   node server.mjs           起動（Ctrl+C で終了。動いているAIも止める）
 //   node server.mjs --check   設定と、起動できるAIだけを確かめる（接続しない）
 // 構成は T3 Code（MIT, https://github.com/pingdotgg/t3code）にならう非公式の実装。同製品とは無関係。
@@ -38,7 +38,9 @@ const exe = (c) => basename(c.command || DEFAULT_COMMAND[c.type] || c.type || ''
 /** 頼んだ席の使用量だけが減るよう、起動先の取り違えを止める。使えない席を別のAIで代用しない */
 function mixed(ai, c) {
   const name = exe(c), same = (o) => o && real(o.command) && real(o.command) === real(c.command);
-  if (ai === 'Claude') return 'PCから起動できるのはClaude Codeだけのため、Claudeとしては使えません';
+  if (ai === 'ムニン') return '別アカウントのMuseのため、このPCからは起動しません。type を board にしてください';
+  if (ai === 'Claude') return c.type === 'claude_api' ? '' : `起動先がClaude Codeなど別のものです（${name}）。type を claude_api か app にしてください`;
+  if (c.type === 'claude_api') return 'claude_api はClaude席だけに使えます';
   if (ai === 'Gemini') {
     if (c.type !== 'acp' || name !== 'gemini') return `起動先がGemini CLIではありません（${name}）`;
     if (Object.entries(conf.agents).some(([k, o]) => k !== ai && same(o))) return '起動先の実体が別の担当と同じです';
@@ -46,15 +48,19 @@ function mixed(ai, c) {
   if (ai === 'Antigravity' && (/^gemini/i.test(name) || same(conf.agents.Gemini))) return '起動先がGemini CLIになっています';
   return '';
 }
-const PROVIDERS = ['claude', 'muse', 'acp'];
-const agents = Object.entries(conf.agents || {}).map(([ai, c]) => {
+const PROVIDERS = ['claude', 'claude_api', 'muse', 'acp'];
+// このPCで起動しない席。設定に書いておくと --check で呼び方が分かる
+const ELSEWHERE = { 'ムニン': ['board', '掲示板で呼びます'], Claude: ['app', 'Claudeアプリが答えます'] };
+const agents = await Promise.all(Object.entries(conf.agents || {}).map(async ([ai, c]) => {
+  if (ELSEWHERE[ai] && ELSEWHERE[ai][0] === c.type) return { ai, ready: false, elsewhere: true, note: ELSEWHERE[ai][1], launch: '' };
   const cmd = c.command || DEFAULT_COMMAND[c.type] || '';
-  const note = !PROVIDERS.includes(c.type) ? '種類の指定が不正です' : c.type === 'acp' && !cmd ? 'command の指定が必要です' : cmd && !which(cmd) ? `${cmd} が見つかりません` : mixed(ai, c);
-  return { ai, ready: !note, note, launch: exe(c) };
-});
+  let note = !PROVIDERS.includes(c.type) ? '種類の指定が不正です' : c.type === 'acp' && !cmd ? 'command の指定が必要です' : cmd && !which(cmd) ? `${cmd} が見つかりません` : mixed(ai, c);
+  if (!note && c.type === 'claude_api') note = await (await import('./providers/claude_api.mjs')).check(c);
+  return { ai, ready: !note, note, launch: c.type === 'claude_api' ? 'Claude API' : exe(c) };
+}));
 
 if (process.argv.includes('--check')) {
-  for (const a of agents) console.log(`${a.ready ? '起動できます' : '起動できません'}  ${a.ai} → ${a.launch}${a.note ? '（' + a.note + '）' : ''}`);
+  for (const a of agents) console.log(a.elsewhere ? `このPCでは起動しません  ${a.ai}（${a.note}）` : `${a.ready ? '起動できます' : '起動できません'}  ${a.ai} → ${a.launch}${a.note ? '（' + a.note + '）' : ''}`);
   const k = existsSync(keyFile) ? readFileSync(keyFile, 'utf8').trim() : '';
   console.log(k.length >= 32 ? '鍵ファイル: あり' : '鍵ファイル: ありません（host_key.local.txt）');
   process.exit(agents.some((a) => a.ready) && k.length >= 32 ? 0 : 1);

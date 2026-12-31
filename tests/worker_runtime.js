@@ -4,7 +4,7 @@
 const fs = require('fs'), http = require('http'), path = require('path');
 const { execFileSync } = require('child_process');
 const ROOT = path.join(__dirname, '..'), WORKER = path.join(ROOT, 'worker');
-const KEYS = { 'ムニン': 'TEST_MUNIN_' + '1'.repeat(32), 'フギン': 'TEST_HUGIN_' + '2'.repeat(32) };
+const KEYS = { 'ムニン': 'TEST_MUNIN_' + '1'.repeat(32), 'フギン': 'TEST_HUGIN_' + '2'.repeat(32), 'Claude': 'TEST_CLAUDE_' + '3'.repeat(32) };
 const WATCH_KEY = 'TEST_WATCH_' + '7'.repeat(32);
 const HOST_KEY = 'TEST_HOST_' + '8'.repeat(32);
 const MIGRATION_KEY = 'TEST_MIGRATION_' + '9'.repeat(32);
@@ -47,7 +47,7 @@ async function startWorker({ origin, persist, port = 0 }) {
     durableObjects: { LEDGER: { className: 'WorkLedger', useSQLite: true } },
     bindings: {
       ALLOWED_ORIGINS: origin, ALLOWED_EMAIL: 'owner@example.test', OAUTH_CLIENT_ID: 'fake-client', MIGRATION_KEY,
-      WORK_KEY_MUNIN: KEYS['ムニン'], WORK_KEY_HUGIN: KEYS['フギン'], WORK_KEY_WATCH: WATCH_KEY, WORK_KEY_HOST: HOST_KEY, DISCORD_WEBHOOK_WORK_APPROVAL: 'https://discord.example.test/approval', DISCORD_WEBHOOK_WORK_GENERAL: 'https://discord.example.test/general',
+      WORK_KEY_MUNIN: KEYS['ムニン'], WORK_KEY_HUGIN: KEYS['フギン'], WORK_KEY_CLAUDE: KEYS['Claude'], WORK_KEY_WATCH: WATCH_KEY, WORK_KEY_HOST: HOST_KEY, DISCORD_WEBHOOK_WORK_APPROVAL: 'https://discord.example.test/approval', DISCORD_WEBHOOK_WORK_GENERAL: 'https://discord.example.test/general',
       KANRI_API_URL: 'https://kanri.example.test/exec', KANRI_BRIDGE_KEY: 'b'.repeat(64)
     },
     outboundService: async (req) => {

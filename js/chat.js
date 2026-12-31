@@ -88,7 +88,8 @@
   function needsOwner(r) { return (r.chat && r.chat.state === 'ask') || (r.pending_gate && !r.pending_gate.expired && !r.pending_gate.tampered) || (r.approved_gate && r.approved_gate.kind !== 'deploy'); }
   function agentOf(ai) { return agents.agents.find(function (a) { return a.ai === ai; }); }
   function seat(ai) { return (home && home.ai_seats && home.ai_seats[ai]) || { label: ai }; }
-  function ready(ai) { var a = agentOf(ai); return !!(agents.online && a && a.ready); }
+  function ready(ai) { var a = agentOf(ai); return !!(a && a.ready && (agents.online || a.via)); }
+  function viaOf(ai) { var a = agentOf(ai); return a && a.ready && a.via || ''; }
 
   function stateOf(r) {
     if (r.chat && r.chat.state === 'ask') return ['need', '許可待ち'];
@@ -96,7 +97,7 @@
     if (r.approved_gate && r.approved_gate.kind !== 'deploy') return ['need', '実行待ち'];
     if (r.status === '停止') return ['bad', '停止'];
     if (running(r)) return ['run', '作業中'];
-    if (r.chat && r.status !== 'あなた待ち' && r.status !== '完了') return ['', '開始待ち'];
+    if (r.chat && r.status !== 'あなた待ち' && r.status !== '完了') return ['', viaOf(r.assignee) ? '返事待ち' : '開始待ち'];
     if (r.chat && r.status === 'あなた待ち' && r.id !== cur && seen[r.id] !== r.updated_at) return ['new', '返答あり'];
     return ['', ago(r.updated_at)];
   }
@@ -207,15 +208,25 @@
     mineWaiting.forEach(function (s) { kids.push(el('div', { cls: 'mine wait', text: s.text })); });
     if (r && r.chat && r.chat.state !== 'ask' && !writing.length) {
       if (running(r)) kids.push(el('div', { cls: 'think', id: 'think', text: seat(r.chat.ai).label + (r.status === '振り分け待ち' ? 'が担当を考え中' : 'が考え中') }));
-      else if (r.status === '作業中' || r.status === '確認中' || r.status === '振り分け待ち') kids.push(el('div', { cls: 'note', text: waitReason(r) }));
+      else if (r.status === '作業中' || r.status === '確認中' || r.status === '振り分け待ち') kids.push(viaOf(r.assignee) === 'app' ? appCard(r) : el('div', { cls: 'note', text: waitReason(r) }));
     } else if (!cur && mineWaiting.length) kids.push(el('div', { cls: 'think', text: '送信中' }));
     if (r && !r.chat && r.status !== '完了') kids.push(el('div', { cls: 'note', text: '以前の画面で作った依頼です。メッセージを送ると、ここから会話で続けられます。' }));
     place(box, kids);
     if (stick) sc.scrollTop = sc.scrollHeight;
   }
+  // Claude席: 本人のClaudeアプリが、作業層コネクタで受け取って答える。リンクは文面を入れるだけで、送信は本人が押す
+  function appCard(r) {
+    var q = encodeURIComponent('作業層コネクタの work_inbox で依頼 ' + r.id + ' を受け取り、答えを work_reply で返してください。');
+    return el('section', { cls: 'card', 'aria-label': 'Claudeアプリで答える' }, [
+      el('h4', { text: seat(r.assignee).label + 'は、Claudeアプリが答えます' }),
+      el('p', { text: '開いて送信すると、返答がこの会話に届きます。定期実行を設定していれば、待つだけでも届きます。' }),
+      el('div', { cls: 'acts' }, [el('a', { cls: 'btn primary', 'data-app': 'app', href: 'claude://claude.ai/new?q=' + q, text: 'Claudeアプリで開く' }), el('a', { cls: 'btn', 'data-app': 'web', href: 'https://claude.ai/new?q=' + q, target: '_blank', rel: 'noopener noreferrer', text: 'ブラウザで開く' })])
+    ]);
+  }
   function waitReason(r) {
     var a = agentOf(r.assignee);
-    if (!agents.online) return '受け取りました。PCの常駐サーバーがつながると始まります。';
+    if (viaOf(r.assignee)) return '受け取りました。' + seat(r.assignee).label + 'の返事を待っています（掲示板経由）。急ぐときは、担当を選んで送ってください。';
+    if (!agents.online && !(a && a.via)) return '受け取りました。PCの常駐サーバーがつながると始まります。';
     var name = seat(r.assignee).label;
     if (!a || !a.ready) return name + ' は今使えません' + (a && a.note ? '（' + a.note + '）' : '（常駐サーバーに設定がありません）') + '。別の担当では代用していません。変える場合は、担当を選んで送ってください。';
     return '開始します';
@@ -247,9 +258,9 @@
     if (want === undefined || (want && names.indexOf(want) < 0)) want = names.length > 1 ? '' : names[0];
     var opts = names.map(function (n) {
       var s = seat(n), a = agentOf(n);
-      return { group: s.code_only ? 'コード制作' : '調査・文案・相談', value: n, label: s.label + (ready(n) ? (a.launch ? ' — ' + a.launch : '') : agents.online ? '（使えません）' : '（未接続）') };
+      return { group: s.code_only ? 'コード制作' : '調査・文案・相談', value: n, label: s.label + (ready(n) ? (a.launch ? ' — ' + a.launch : '') : agents.online || (a && a.note) ? '（使えません）' : '（未接続）') };
     }).sort(function (a, b) { return (a.group === 'コード制作' ? 0 : 1) - (b.group === 'コード制作' ? 0 : 1); });
-    if (names.length > 1) opts.unshift({ value: '', label: 'おまかせ' + (ready('ムニン') ? '' : '（未接続）') });
+    if (names.length > 1) opts.unshift({ value: '', label: 'おまかせ' + (ready('ムニン') ? '' : '（使えません）') });
     fill($('aiSel'), want, opts);
     $('aiSel').dataset.for = cur + u.id;
   }
@@ -273,7 +284,7 @@
     if (errorText) show(errorText, true, '閉じる', function () { errorText = ''; draw(); });
     else if (gs.active) show('すべて停止中です' + (gs.reason ? '（' + gs.reason + '）' : ''), true, '再開する', function () { act('resume', 'wk_resume', { all: true }); });
     else if (u && u.status === '停止') show('「' + u.name + '」は停止中です' + (u.stop_reason ? '（' + u.stop_reason + '）' : ''), true, '再開する', function () { act('resume', 'wk_resume', { unit_id: u.id }); });
-    else if (live && !agents.online) show('PCの常駐サーバーがつながっていません。送った分は、つながると始まります。');
+    else if (live && !agents.online && !(r && viaOf(r.assignee))) show('PCの常駐サーバーがつながっていません。送った分は、つながると始まります。');
     else b.hidden = true;
   }
 

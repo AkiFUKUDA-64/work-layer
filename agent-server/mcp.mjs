@@ -16,15 +16,10 @@ const TOOLS = {
   },
   work_report: { description: '成果をフギンの検証へ提出する。検証を求められたときだけ使う。', inputSchema: { type: 'object', required: ['result'], properties: { result: str('成果の要約') } } },
   work_verify: { description: '検証結果を記録する。', inputSchema: { type: 'object', required: ['pass', 'reason'], properties: { pass: { type: 'boolean' }, reason: str('根拠'), needs_owner: { type: 'boolean', description: '本人の確認が必要なら true' } } } },
-  work_route: { description: '担当AIを決めて記録する。', inputSchema: { type: 'object', required: ['assignee'], properties: { assignee: str('担当AIの名前'), code: { type: 'boolean', description: 'コードを作る・直す依頼なら true。コード制作専用の担当を選ぶときは必須' }, next_step: str('次の一手') } } },
   work_recall: { description: '索引にある共有記憶の本文を開く。開いた記憶は「使った」として記録されるので、実際に使うものだけを開く。', inputSchema: { type: 'object', required: ['ids'], properties: { ids: { type: 'array', items: { type: 'string' }, maxItems: 10, description: '記憶id（例: M001）' } } } },
-  work_remember: { description: '共有記憶の候補を1件出す。次の作業でも役立つ決まり・事実・教訓だけ。採否と書き込みはムニンが行う。個人情報・鍵は書かない。', inputSchema: { type: 'object', required: ['summary'], properties: { summary: str('1行の要約'), body: str('理由や条件などの詳細'), target_id: str('今ある記憶の書き直しを提案するなら、その記憶id') } } },
-  work_memory: {
-    description: '共有記憶に書く（ムニン専用）。候補を採用・統合・見送りする。',
-    inputSchema: { type: 'object', required: ['candidate_id'], properties: { candidate_id: str('候補id（例: C001）'), summary: str('1行の要約。省略すると候補のまま'), body: str('本文'), id: str('書き直す記憶のid。新しく書くなら省略'), reject: { type: 'boolean', description: '見送るなら true' }, reason: str('見送る理由') } }
-  }
+  work_remember: { description: '共有記憶の候補を1件出す。次の作業でも役立つ決まり・事実・教訓だけ。採否と書き込みはムニンが行う。個人情報・鍵は書かない。', inputSchema: { type: 'object', required: ['summary'], properties: { summary: str('1行の要約'), body: str('理由や条件などの詳細'), target_id: str('今ある記憶の書き直しを提案するなら、その記憶id') } } }
 };
-const FOR = { work: ['work_gate', 'work_report', 'work_recall', 'work_remember'], verify: ['work_verify', 'work_recall'], route: ['work_route'], memory: ['work_memory', 'work_recall'] };
+const FOR = { work: ['work_gate', 'work_report', 'work_recall', 'work_remember'], verify: ['work_verify', 'work_recall'] };
 
 export async function startMcp(call) {
   const sessions = new Map();
@@ -32,6 +27,14 @@ export async function startMcp(call) {
     const got = Buffer.from(String(h || '').replace(/^Bearer /, ''));
     for (const [t, s] of sessions) { const w = Buffer.from(t); if (w.length === got.length && timingSafeEqual(w, got)) return s; }
     return null;
+  };
+  const use = async (s, name, args) => {
+    const r = s.tools.includes(name) ? await call(s.runId, name, args || {}) : { ok: false, error: '使えない道具です' };
+    const text = !r.ok ? '受け付けられませんでした: ' + (r.error || r.code)
+      : name === 'work_gate' ? '承認カードを出しました。ここで返答を終えて、本人の判断を待ってください。'
+        : r.data && r.data.memories ? r.data.memories.map((x) => `[${x.id}] 更新 ${x.updated}\n${x.text}`).join('\n\n')
+          : r.data && r.data.accepted === false ? '受け付けませんでした: ' + r.data.reason : '記録しました。';
+    return { text, isError: !r.ok };
   };
   const server = createServer((req, res) => {
     const end = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(body ? JSON.stringify(body) : ''); };
@@ -50,9 +53,8 @@ export async function startMcp(call) {
       if (m.method === 'ping') return ok({});
       if (m.method === 'tools/list') return ok({ tools: s.tools.map((name) => ({ name, ...TOOLS[name] })) });
       if (m.method === 'tools/call' && s.tools.includes(m.params && m.params.name)) {
-        const r = await call(s.runId, m.params.name, m.params.arguments || {});
-        const text = r.ok ? (m.params.name === 'work_gate' ? '承認カードを出しました。ここで返答を終えて、本人の判断を待ってください。' : r.data && r.data.memories ? r.data.memories.map((x) => `[${x.id}] 更新 ${x.updated}\n${x.text}`).join('\n\n') : r.data && r.data.accepted === false ? '受け付けませんでした: ' + r.data.reason : '記録しました。') : '受け付けられませんでした: ' + (r.error || r.code);
-        return ok({ content: [{ type: 'text', text }], isError: !r.ok });
+        const r = await use(s, m.params.name, m.params.arguments);
+        return ok({ content: [{ type: 'text', text: r.text }], isError: r.isError });
       }
       return end(200, { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'unknown method' } });
     });
@@ -62,8 +64,9 @@ export async function startMcp(call) {
   return {
     open(runId, purpose) {
       const token = randomBytes(24).toString('hex');
-      sessions.set(token, { runId, tools: FOR[purpose] || [] });
-      return { url, authorization: 'Bearer ' + token, close: () => sessions.delete(token) };
+      const s = { runId, tools: FOR[purpose] || [] };
+      sessions.set(token, s);
+      return { url, authorization: 'Bearer ' + token, tools: s.tools.map((name) => ({ name, ...TOOLS[name] })), use: (name, args) => use(s, name, args), close: () => sessions.delete(token) };
     },
     close: () => server.close()
   };

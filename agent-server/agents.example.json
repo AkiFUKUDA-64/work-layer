@@ -3,7 +3,9 @@
   "folder": "~/work-layer",
   "folders": { "u_work_layer": "~/work-layer/repo" },
   "agents": {
+    "ムニン": { "type": "board" },
     "フギン": { "type": "muse", "command": "muse" },
+    "Claude": { "type": "app" },
     "Claude Code": { "type": "claude", "command": "claude" },
     "Gemini": { "type": "acp", "command": "gemini", "args": ["--acp"] },
     "Antigravity": { "type": "acp", "command": "agy", "args": ["acp"] }

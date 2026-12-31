@@ -4,6 +4,7 @@ const fs = require('fs'), path = require('path'), assert = require('assert');
 const { launch } = require('./browser');
 const { servePage, startWorker } = require('./worker_runtime');
 const { startAgents } = require('./agent_server');
+const startBoard = require('./fakes/board');
 const ok = (s) => { ok.n = (ok.n || 0) + 1; console.log('  ok  ' + s); };
 const SHOT = process.env.SHOT_DIR;
 
@@ -21,7 +22,7 @@ const SHOT = process.env.SHOT_DIR;
     const text = () => b.js(`document.getElementById('timeline').innerText`);
     const say = async (t, ai) => { await b.js(`(() => { ${ai == null ? '' : `document.getElementById('aiSel').value = ${JSON.stringify(ai)};`} const i = document.getElementById('input'); i.value = ${JSON.stringify(t)}; i.dispatchEvent(new Event('input')); })()`); await b.until(`!document.getElementById('sendBtn').disabled && document.getElementById('sendBtn').dataset.mode === 'send'`); await b.js(`document.getElementById('sendBtn').click()`); };
     const fresh = (unit) => b.js(`(() => { document.getElementById('newBtn').click(); const s = document.getElementById('unitSel'); s.value = '${unit}'; s.dispatchEvent(new Event('change')); })()`).then(() => new Promise((r) => setTimeout(r, 60)));
-    const idle = () => b.until(`document.querySelector('.row[aria-current] .st') && !/作業中|開始待ち|許可待ち/.test(document.querySelector('.row[aria-current] .st').textContent) && !document.getElementById('think')`, 15000, '終了');
+    const idle = () => b.until(`document.querySelector('.row[aria-current] .st') && !/作業中|開始待ち|返事待ち|許可待ち/.test(document.querySelector('.row[aria-current] .st').textContent) && !document.getElementById('think')`, 15000, '終了');
 
     await b.until(`document.readyState === 'complete' && !!window.App`);
     assert.ok(await b.js(`!document.getElementById('loginView').hidden`));
@@ -30,7 +31,7 @@ const SHOT = process.env.SHOT_DIR;
     await b.send('Page.reload');
     await b.until(`document.querySelectorAll('.row').length === 1`);
     await b.until(`/常駐サーバーがつながっていません/.test(document.getElementById('banner').innerText)`);
-    h = await startAgents(w.url);
+    h = await startAgents(w.url); await startBoard(w);
     await b.until(`document.getElementById('banner').hidden`, 10000, '接続');
     ok('1. 一覧・会話・入力欄だけの画面が開き、常駐サーバーの切断と接続が分かる');
 
@@ -87,14 +88,19 @@ const SHOT = process.env.SHOT_DIR;
 
     await fresh('u_hakosuu');
     const seats = await b.js(`[...document.querySelectorAll('#aiSel optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)])`);
-    assert.deepStrictEqual(seats, [['コード制作', ['Antigravity — agy', 'Claude Code — claude']], ['調査・文案・相談', ['Gemini席 — gemini', 'Claude席（使えません）', 'ムニン — muse']]]);
+    assert.deepStrictEqual(seats, [['コード制作', ['Antigravity — agy', 'Claude Code — claude']], ['調査・文案・相談', ['Gemini席 — gemini', 'Claude席 — Claudeアプリ', 'ムニン — 掲示板']]]);
     assert.strictEqual(await b.js(`document.getElementById('aiSel').value`), '');
     await b.js(`(() => { const s = document.getElementById('aiSel'); s.value = 'Antigravity'; s.dispatchEvent(new Event('change')); })()`);
     await b.until(`/コード制作専用/.test(document.getElementById('input').placeholder)`); await shot('7_Antigravity');
     await say('小さな関数を作って'); await b.until(`/コードを作りました/.test(document.getElementById('timeline').innerText)`, 10000); await idle();
     assert.strictEqual(await b.js(`document.getElementById('aiSel').value`), '');
     await fresh('u_report');
-await say('Claudeとして相談', 'Claude'); await b.until(`/Claude席 は今使えません.*代用していません/s.test(document.getElementById('timeline').innerText)`); await shot('8_Claude席');
+    await say('Claudeとして相談', 'Claude'); await b.until(`!!document.querySelector('[data-app=app]')`); await shot('8_Claude席');
+    const link = await b.js(`document.querySelector('[data-app=app]').href`), rid = await b.js(`document.querySelector('.row[aria-current]').dataset.id`);
+    assert.ok(link.startsWith('claude://claude.ai/new?q=') && decodeURIComponent(link).includes(rid) && !decodeURIComponent(link).includes('Claudeとして相談'));
+    const inbox = (await w.ai('Claude', 'wk_inbox', {})).data.items.find((x) => x.request_id === rid);
+    assert.ok((await w.ai('Claude', 'wk_reply', { request_id: rid, version: inbox.version, text: 'アプリからの返答' })).ok);
+    await b.until(`/アプリからの返答/.test(document.getElementById('timeline').innerText) && !document.querySelector('[data-app]')`); await idle();
     ok('7b. 席と起動先を分けて表示。Antigravity・Claude Codeは自動で選ばれず、送った後はおまかせに戻る');
 
     // 記憶: 2つの席が同じ記憶を使うと、つながり・索引・候補が画面に出る

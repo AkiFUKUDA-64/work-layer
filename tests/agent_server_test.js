@@ -1,9 +1,10 @@
 // 常駐サーバーの通し試験: 本物のClaude CLI（通信先だけ偽物）＋偽ACP＋偽Muse ＋ 本物のworkerd。すべて架空データ。
-// 実行: (cd worker && npm ci) && (cd agent-server && npm ci) && node tests/agent_server_test.js [組]   組 = a|b|c|d（省略で全部）
+// 実行: (cd worker && npm ci) && (cd agent-server && npm ci) && node tests/agent_server_test.js [組]   組 = a|b|c|d|e（省略で全部）
 'use strict';
 const fs = require('fs'), path = require('path'), assert = require('assert');
 const { startWorker, WATCH_KEY, KEYS } = require('./worker_runtime');
 const { startAgents, owner } = require('./agent_server');
+const startBoard = require('./fakes/board');
 const ok = (s) => { ok.n = (ok.n || 0) + 1; console.log('  ok  ' + s); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const only = process.argv[2];
@@ -11,16 +12,17 @@ const only = process.argv[2];
 async function setup(opt) {
   const port = 20000 + Math.floor(Math.random() * 20000);
   const w = await startWorker({ origin: 'http://x', port });
-  const h = await startAgents(w.url, opt), o = await owner(w);
+  const h = await startAgents(w.url, opt), o = await owner(w), board = await startBoard(w);
   await o.until(() => o.agents && o.agents.online, '常駐サーバーの接続').catch((e) => { throw new Error(e.message + h.log()); });
-  return { w, h, o, end: async () => { o.close(); await h.close(); await w.mf.dispose(); } };
+  return { w, h, o, board, end: async () => { board.close(); o.close(); await h.close(); await w.mf.dispose(); } };
 }
 const idle = (o, id, label) => o.until(() => o.home[id] && o.home[id].chat.state === 'idle' && o.home[id].status === 'あなた待ち', label);
 
 async function groupA() {
   const { w, h, o, end } = await setup();
   try {
-    assert.deepStrictEqual(o.agents.agents.filter((a) => !a.ready).map((a) => a.ai), ['Claude', 'Grok']);
+    assert.deepStrictEqual(o.agents.agents.filter((a) => !a.ready).map((a) => a.ai), ['Grok']);
+    assert.deepStrictEqual(o.agents.agents.filter((a) => a.via).map((a) => [a.ai, a.via, a.launch]), [['Claude', 'app', 'Claudeアプリ'], ['ムニン', 'board', '掲示板']]);
     ok('A1. 起動できるAIが画面へ伝わる（コマンドが無いAIは不可と分かる）');
 
     // 会話と続き
@@ -101,17 +103,21 @@ async function groupA() {
 }
 
 async function groupB() {
-  const { w, h, o, end } = await setup({ env: { WORK_LAYER_OFFLINE_STOP_MS: '700' } });
+  const { w, h, o, board, end } = await setup({ env: { WORK_LAYER_OFFLINE_STOP_MS: '700' } });
   try {
-    // おまかせ → ムニン（Muse）が振り分け → Gemini（ACP）が起動
+    // おまかせ → 掲示板のムニンが振り分け → Antigravity（ACP）が起動
     const { request_id: m } = await o.do('wk_chat_send', { unit_id: 'u_hakosuu', text: 'コードを作ってください（Antigravityで許可テスト）' });
     const ask = await o.until(() => o.of(m, 'ask').find((x) => x.data.status === 'pending'), 'ACPの許可待ち');
     assert.strictEqual(ask.who, 'Antigravity');
     await o.do('wk_chat_answer', { message_id: ask.id, decision: 'allow' });
     await idle(o, m, 'ACPの返答');
     assert.ok(fs.existsSync(path.join(h.dir, 'u_hakosuu', 'acp.txt')));
-    assert.ok(o.of(m, 'text').some((x) => x.who === 'ムニン') && o.of(m, 'text').at(-1).text === 'コードを作りました。');
-    ok('B1. おまかせはムニン（Muse方式）が振り分け、選ばれたAntigravity（ACP方式）が続けて起動する');
+    assert.ok(o.of(m, 'note').some((x) => /ムニンが Antigravity に振り分けました/.test(x.text)) && o.of(m, 'text').at(-1).text === 'コードを作りました。');
+    assert.ok(board.posts.some((x) => x.id === m && /コードを作ってください/.test(x.body)) && !/起動 ムニン/.test(h.log()));
+    ok('B1. おまかせは掲示板のムニンへ届き、振り分けた直後にAntigravity（ACP方式）が常駐サーバーで起動する');
+    const { request_id: talk } = await o.do('wk_chat_send', { unit_id: 'u_hakosuu', ai: 'ムニン', text: '相談です' }); await idle(o, talk, 'ムニンの返答');
+    assert.deepStrictEqual([o.of(talk, 'text').at(-1).who, o.of(talk, 'text').at(-1).text], ['ムニン', 'ムニンの返答です。']);
+    ok('B1b. ムニンを名指しした会話も掲示板経由で返事が届く');
 
     // 停止ボタンと追記
     const dir = path.join(h.dir, 'u_lms');
@@ -178,7 +184,7 @@ async function groupB() {
 
 // 席の区別: Claude席／Claude Code、Gemini席／Antigravity
 async function groupD() {
-  const { w, h, o, end } = await setup();
+  const { w, h, o, board, end } = await setup();
   try {
     const mem = () => o.do('wk_graph', {}), until = async (fn, label) => { for (let i = 0; i < 200; i++) { const g = await mem(); if (fn(g)) return g; await sleep(50); } throw new Error('時間切れ: ' + label + JSON.stringify(await mem())); };
     const { request_id: id } = await o.do('wk_chat_send', { unit_id: 'u_lms', ai: 'フギン', text: '記憶テスト' });
@@ -187,7 +193,7 @@ async function groupD() {
     assert.strictEqual(g.memories[0].summary, '同期は60分ごとに動かす');
     assert.ok(/制限にかかる/.test((await o.do('wk_memory_open', { id: 'M001' })).text));
     assert.strictEqual(o.of(id, 'note').filter((m) => /記憶の候補/.test(m.text)).length, 2);
-    ok('D1. AIは候補を出すだけ。ムニンが起動して、残す候補を書き、残さない候補を見送る');
+    ok('D1. AIは候補を出すだけ。掲示板のムニンへ知らせが届き、残す候補を書き、残さない候補を見送る');
 
     const { request_id: use } = await o.do('wk_chat_send', { unit_id: 'u_lms', ai: 'フギン', text: '記憶を使うテスト' });
     await o.until(() => o.of(use, 'step').some((m) => /記憶を参照: M001/.test(m.text)), '参照の表示'); await idle(o, use, '参照');
@@ -197,14 +203,14 @@ async function groupD() {
     ok('D2. 次の会話へ索引が渡り、本文を開いた記憶だけが使用として記録される');
 
     // 整理に失敗しても起動を繰り返さない。次の候補が来たときに残りも一緒に扱う
-    const starts = () => (h.log().match(/起動 ムニン/g) || []).length, before = starts();
+    const starts = () => board.posts.filter((p) => /^MEM-/.test(p.id)).length, before = starts();
     await w.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '失敗する候補' });
     for (let i = 0; i < 100 && starts() === before; i++) await sleep(50);
     await sleep(1200); assert.strictEqual(starts(), before + 1); assert.strictEqual((await mem()).candidates.length, 1);
     await w.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '新しい候補' });
     await until((x) => x.memories.length === 2 && x.candidates.length === 1, '次の候補');
     assert.strictEqual(starts(), before + 2);
-    ok('D3. 整理が済まない候補があっても起動を繰り返さず、候補は残る');
+    ok('D3. 整理が済まない候補があっても知らせを繰り返さず、候補は残る');
 
     // 全体停止中は書けず、整理も起動しない
     await o.do('wk_stop', { scope: 'global', reason: '架空の停止' });
@@ -218,8 +224,8 @@ async function groupC() {
   const { h, o, end } = await setup();
   try {
     const of = (ai) => o.agents.agents.find((a) => a.ai === ai);
-    assert.deepStrictEqual([of('Gemini').launch, of('Antigravity').launch, of('Claude Code').launch, of('Claude').ready], ['gemini', 'agy', 'claude', false]);
-    ok('C1. 起動先が別々に伝わる。Claude席は、実体がClaude Codeになるため使えない扱い');
+    assert.deepStrictEqual([of('Gemini').launch, of('Antigravity').launch, of('Claude Code').launch, of('Claude').launch], ['gemini', 'agy', 'claude', 'Claudeアプリ']);
+    ok('C1. 起動先が別々に伝わる。Claude席は、設定がClaude Codeでもそれを起動先にしない');
 
     const { request_id: id } = await o.do('wk_chat_send', { unit_id: 'u_hakosuu', ai: 'Antigravity', text: '許可テスト' });
     const ask = await o.until(() => o.of(id, 'ask').at(-1), 'Antigravityの許可待ち');
@@ -268,7 +274,7 @@ async function groupC() {
     const n0 = h.ai.seen.length;
     const { request_id: c } = await o.do('wk_chat_send', { unit_id: 'u_report', ai: 'Claude', text: 'Claudeとして相談' }); await sleep(600);
     assert.deepStrictEqual([o.home[c].assignee, o.home[c].status, o.home[c].chat.state, o.of(c).length, h.ai.seen.length], ['Claude', '作業中', 'idle', 1, n0]);
-    ok('C4. Claude席へ頼んでもClaude Codeは起動しない。代用せず待つ');
+    ok('C4. Claude席へ頼んでもClaude Codeは起動しない。代用せずClaudeアプリの返事を待つ');
 
     const check = (agents) => {
       const f = path.join(h.dir, 'check.json'); fs.writeFileSync(f, JSON.stringify({ api: 'http://x', agents }));
@@ -284,6 +290,9 @@ async function groupC() {
     fs.unlinkSync(path.join(h.dir, 'gemini')); fs.symlinkSync(path.join(h.dir, 'agy'), path.join(h.dir, 'gemini'));
     assert.ok(/起動できません  Gemini .*別の担当と同じ/.test(check({ Gemini: gem, Antigravity: agy })));
     for (const x of [cc, gem, { type: 'acp', command: 'agy' }]) assert.ok(/起動できません  Claude /.test(check({ Claude: x })));
+    assert.ok(/起動できません  ムニン .*別アカウント/.test(check({ 'ムニン': { type: 'claude' } })) && /起動できません  Gemini /.test(check({ Gemini: { type: 'claude_api' } })));
+    assert.ok(/このPCでは起動しません  ムニン（掲示板/.test(check({ 'ムニン': { type: 'board' }, Gemini: gem })));
+    assert.ok(/起動できません  Claude → Claude API（.*ログインしていません/.test(check({ Claude: { type: 'claude_api' } })));
     ok('C5. 起動先を取り違えた設定（別名のリンクも含む）では、その席を起動しない');
   } finally { await end(); }
 
@@ -296,8 +305,90 @@ async function groupC() {
   } finally { await t.end(); }
 }
 
+// Claude席: アプリのコネクタ（MCP）と、Claude APIの直接呼び出し。もう1つ、Muse方式の起動もここで確かめる
+async function groupE() {
+  const { w, h, o, end } = await setup();
+  try {
+    let n = 0;
+    const raw = (body, key = KEYS.Claude, headers = {}) => fetch(w.url + '/mcp', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(key ? { Authorization: 'Bearer ' + key } : {}), ...headers } });
+    const use = async (name, args = {}) => (await (await raw({ jsonrpc: '2.0', id: ++n, method: 'tools/call', params: { name, arguments: args } })).json()).result;
+    for (const k of ['', 'x'.repeat(40), KEYS['フギン'], WATCH_KEY]) assert.strictEqual((await raw({ jsonrpc: '2.0', id: 1, method: 'initialize' }, k)).status, 401);
+    assert.strictEqual((await fetch(w.url + '/mcp?key=' + KEYS.Claude, { method: 'POST', body: '{}' })).status, 401);
+    // 公式のMCPクライアントで接続できる（Claudeアプリと同じ通信形式）
+    const { Client } = await import('../agent-server/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js');
+    const { StreamableHTTPClientTransport } = await import('../agent-server/node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js');
+    const app = new Client({ name: 'test', version: '1' });
+    await app.connect(new StreamableHTTPClientTransport(new URL(w.url + '/mcp'), { requestInit: { headers: { Authorization: 'Bearer ' + KEYS.Claude } } }));
+    assert.deepStrictEqual((await app.listTools()).tools.map((t) => t.name), ['work_inbox', 'work_reply', 'work_recall', 'work_remember', 'work_gate']);
+    ok('E1. Claude席の鍵でだけコネクタにつながる（公式MCPクライアントで確認）。鍵なし・別の鍵・URLに書いた鍵は断る');
+
+    const calls = h.ai.seen.length;
+    const { request_id: id } = await o.do('wk_chat_send', { unit_id: 'u_report', ai: 'Claude', text: '架空の題材で相談です' });
+    await o.do('wk_chat_send', { unit_id: 'u_report', ai: 'Gemini', text: 'Gemini宛て' });
+    const items = async () => { const t = (await app.callTool({ name: 'work_inbox', arguments: {} })).content[0].text; return t.includes('[') ? JSON.parse(t.slice(t.indexOf('\n['))) : []; };
+    const [it, ...rest] = await items();
+    assert.ok(rest.length === 0 && it.request_id === id && /架空の題材で相談です/.test(it.conversation));
+    await o.do('wk_chat_send', { request_id: id, ai: 'Claude', text: '追記です' });
+    assert.ok((await use('work_reply', { request_id: id, version: it.version, text: '古い返答' })).isError);
+    const [it2] = await items();
+    assert.ok(!(await use('work_reply', { request_id: id, version: it2.version, text: 'Claudeアプリからの返答です。' })).isError);
+    await idle(o, id, 'アプリの返答');
+    assert.deepStrictEqual([o.of(id, 'text').at(-1).who, o.of(id, 'text').at(-1).text, (await items()).length, h.ai.seen.length], ['Claude', 'Claudeアプリからの返答です。', 0, calls]);
+    assert.ok((await use('work_reply', { request_id: id, version: it2.version, text: '二重' })).isError);
+    ok('E2. Claudeアプリが受け取って返答でき、会話に載る。読み落としと二重の返答は断る。Claude Codeは動かない');
+
+    await o.do('wk_chat_send', { request_id: id, ai: 'Claude', text: '案内を送って' });
+    const gate = { request_id: id, kind: 'send', target: '架空の宛先', what_changes: '案内を送る', audit_result: '確認済み', rollback: '取り消せない', content: '架空の案内' };
+    assert.ok((await use('work_gate', { ...gate, kind: 'deploy' })).isError);
+    assert.ok(!(await use('work_gate', gate)).isError);
+    await o.until(() => o.home[id].pending_gate && o.of(id, 'gate').length === 1, '承認カード');
+    const { request_id: pii } = await o.do('wk_chat_send', { unit_id: 'u_report', ai: 'Claude', text: '番号の相談' });
+    const v = (await items()).find((x) => x.request_id === pii).version;
+    assert.ok((await use('work_reply', { request_id: pii, version: v, text: '電話 090-1234-5678' })).isError);
+    await o.until(() => o.stop === true, '全体停止');
+    assert.ok(!JSON.stringify(await o.do('wk_chat_open', { request_id: pii })).includes('1234-5678'));
+    assert.ok((await use('work_inbox')).isError);
+    await app.close();
+    ok('E3. アプリからも承認カード・個人情報での全体停止が効き、停止中は受け取れない');
+  } finally { await end(); }
+
+  const t = await setup({ agents: { Claude: { type: 'claude_api' }, 'フギン': { type: 'muse', command: path.join(__dirname, 'fakes/muse') } } });
+  try {
+    const { o: p, h: k } = t, of = p.agents.agents.find((a) => a.ai === 'Claude');
+    assert.deepStrictEqual([of.ready, of.launch, of.via], [true, 'Claude API', undefined]);
+    const send = async (text, id) => { const r = await p.do('wk_chat_send', id ? { request_id: id, ai: 'Claude', text } : { unit_id: 'u_report', ai: 'Claude', text }); return r.request_id; };
+    const id = await send('長文テスト');
+    await p.until(() => p.partials.find((x) => x.request_id === id), '書きかけ'); await idle(p, id, 'APIの返答');
+    const s = k.ai.seen.at(-1);
+    assert.ok(!/claude-cli|claude-code/i.test(s.headers['user-agent']) && !s.tools.some((x) => /Bash|Edit|Read/.test(x)));
+    assert.deepStrictEqual(s.tools, ['work_gate', 'work_report', 'work_recall', 'work_remember', 'web_search', 'web_fetch']);
+    await send('検索テスト', id); await p.until(() => /検索して確かめました.*example\.test/.test(p.of(id, 'text').at(-1).text), '検索'); await idle(p, id, '検索後');
+    assert.ok(p.of(id, 'step').some((m) => m.text === 'Web検索: 架空の話題' && m.data.status === 'done'));
+    const [x, y] = k.ai.seen.slice(-2).map((q) => q.body);
+    assert.ok(y.messages.length === x.messages.length + 1 && y.messages[1].content[0].signature === 'sig-1' && /一つ目の文/.test(x.messages[0].content));
+    ok('E4. Claude席をClaude APIで起動。Claude Codeを使わず、書きながら返答し、検索と続きの会話ができる');
+
+    await send('送信カードテスト', id); await p.until(() => p.home[id].pending_gate, 'カード'); await p.until(() => p.home[id].chat.state === 'idle', '終了');
+    const r = await send('断りテスト'); await idle(p, r, '断り');
+    assert.ok(p.of(r, 'note').some((m) => /回答を控えました/.test(m.text)) && p.of(r, 'text').length === 1);
+    const q = await send('長文テスト'); await p.until(() => p.partials.find((m) => m.request_id === q), '開始'); await p.do('wk_chat_stop', { request_id: q }); await idle(p, q, '停止');
+    await sleep(300); assert.strictEqual(p.of(q, 'text').length, 1);
+    ok('E5. Claude APIでも承認カード・停止ボタン・回答を控えたときの表示が働く');
+    const { request_id: m } = await p.do('wk_chat_send', { unit_id: 'u_lms', ai: 'フギン', text: '相談' }); await idle(p, m, 'Muse');
+    assert.strictEqual(p.of(m, 'text').at(-1).text, '承知しました。');
+    ok('E6. フギンをMuse Codeで起動する設定でも会話できる');
+  } finally { await t.end(); }
+
+  const bad = await setup({ env: { ANTHROPIC_API_KEY: 'bad-key' }, agents: { Claude: { type: 'claude_api' } } });
+  try {
+    assert.strictEqual(bad.o.agents.agents.find((a) => a.ai === 'Claude').via, 'app');
+    assert.ok(!bad.h.log().includes('bad-key'));
+    ok('E7. Claude APIのログインが無効なら起動先にせず、Claudeアプリの返事を待つ形になる');
+  } finally { await bad.end(); }
+}
+
 (async () => {
-  for (const [k, f] of [['a', groupA], ['b', groupB], ['c', groupC], ['d', groupD]]) if (!only || only === k) await f();
+  for (const [k, f] of [['a', groupA], ['b', groupB], ['c', groupC], ['d', groupD], ['e', groupE]]) if (!only || only === k) await f();
   console.log(ok.n + ' 件 ok');
   process.exit(0);
 })().catch((e) => { console.error('FAIL', e); process.exit(1); });

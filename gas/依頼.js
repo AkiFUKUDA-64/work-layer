@@ -542,7 +542,7 @@ function wkNext(params, ai) {
         status: r['状態'],
         assignee: r['担当'],
         next_step: r['次の一手'],
-        routing_note: r['状態'] === '振り分け待ち' ? '担当候補: ' + wkParseAssignees_(u['担当']).map(function (a) { return a + '（' + wkSeat_(a).role + '）'; }).join('、') + '。コード制作専用の担当は、コードを作る・直す依頼にだけ code: true を付けて選ぶ' : '',
+        routing_note: r['状態'] === '振り分け待ち' ? '担当候補: ' + wkParseAssignees_(u['担当']).map(function (a) { return a + '（' + wkSeat_(a).role + '）'; }).join('、') + '。コード制作専用の担当は、コードを作る・直す依頼にだけ code: true を付けて選ぶ。本人がGemini／Claudeに頼むと書いているときは必ずその担当を選び、別の担当で代用しない' : '',
         start_count: Number(r['開始回数']) || 0,
         memories: mems.map(function (m) { return m.line; }),
         memory_ids: mems.map(function (m) { return m.id; }),
