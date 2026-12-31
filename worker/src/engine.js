@@ -107,6 +107,9 @@ export class Engine {
   execute(body, fetched = new Map()) {
     const valid = body && typeof body === 'object' && !Array.isArray(body);
     const action = valid ? String(body.action || '') : '';
+    // まとめた依頼の古い番号で来た操作は、まとめ先へつなぐ
+    const rid = valid && body.params && typeof body.params === 'object' ? body.params.request_id : '';
+    if (typeof rid === 'string' && rid && this.rules.wkUnifiedId_(rid) !== rid) body = { ...body, params: { ...body.params, request_id: this.rules.wkUnifiedId_(rid) } };
     const isWrite = valid && !READ_ACTIONS.has(action) && action !== 'login' && action !== 'logout';
     const commandId = isWrite && typeof body.command_id === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(body.command_id) ? body.command_id : '';
     const who = isWrite || action === 'wk_home' ? this.principal(body) : null;
@@ -352,7 +355,10 @@ export class Engine {
   }
 
   // ---------- 移行 ----------
-  exportLedger() { return this.tx(() => this.rules.wkLedgerExport_(this.rules.wkStorage_())); }
+  exportLedger() {
+    this.P.run.exporting = true; // まとめた元の行も欠かさず書き出す
+    try { return this.tx(() => this.rules.wkLedgerExport_(this.rules.wkStorage_())); } finally { this.P.run.exporting = false; }
+  }
   digest() { return this.rules.wkLedgerDigest_(this.exportLedger()); }
 
   importLedger(ledger, replace) {
@@ -365,6 +371,7 @@ export class Engine {
     }
     const r = this.commit({ track: false }, () => {
       this.store.replaceLedger(ledger);
+      this.store.deleteProp('WORK_UNIFIED');
       for (const [id, raw] of Object.entries(ledger.gate_meta)) this.store.setProp('WORK_GATE_META_' + id, raw);
       for (const [k, raw] of Object.entries(ledger.props)) this.store.setProp(k, raw);
       for (const [name, content] of Object.entries(ledger.memory)) this.store.putFile('記憶', name, content);

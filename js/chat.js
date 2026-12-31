@@ -35,6 +35,9 @@
     var s = Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 1000));
     return s < 60 ? s + '秒' : Math.floor(s / 60) + '分' + (s % 60 ? s % 60 + '秒' : '');
   }
+  /** 会話が常に1つだけの単位では、単位の名前をそのまま題名にする */
+  function titleOf(r) { var u = units.get(r.unit_id); return u && u.single ? u.name : firstLine(r.body); }
+  function labelOf(r) { var u = units.get(r.unit_id); return u && u.single ? u.field : r.unit_name; }
   function firstLine(s) { return String(s || '').split('\n')[0].slice(0, 80); }
 
   // ---------- 文章の整形（見出し・箇条書き・表・コード・太字・リンクだけ） ----------
@@ -120,8 +123,8 @@
     var row = function (r) {
       var s = stateOf(r);
       return el('button', { type: 'button', cls: 'row', 'data-id': r.id, 'aria-current': r.id === cur ? 'true' : null, onclick: function () { select(r.id); } }, [
-        el('div', { cls: 'row-top' }, [el('span', { text: r.unit_name }), el('span', { cls: 'st ' + s[0], text: s[1] })]),
-        el('div', { cls: 'row-name', text: firstLine(r.body) })
+        el('div', { cls: 'row-top' }, [el('span', { text: labelOf(r) }), el('span', { cls: 'st ' + s[0], text: s[1] })]),
+        el('div', { cls: 'row-name', text: titleOf(r) })
       ]);
     };
     var open = all.filter(function (r) { return r.status !== '完了'; }), done = all.filter(function (r) { return r.status === '完了'; });
@@ -335,8 +338,8 @@
       var r = reqs.get(cur);
       if (r && !document.hidden && seen[r.id] !== r.updated_at) { seen[r.id] = r.updated_at; write(SEEN, seen); }
       drawList();
-      $('headUnit').textContent = r ? r.unit_name : '';
-      $('headName').textContent = r ? firstLine(r.body) : '新しい会話';
+      $('headUnit').textContent = r ? labelOf(r) : '';
+      $('headName').textContent = r ? titleOf(r) : '新しい会話';
       $('menu').hidden = !r;
       $('doneBtn').disabled = !r || r.status === '完了';
       $('stopAll').disabled = home.global_stop.active;
@@ -380,7 +383,7 @@
     var s = { id: cur, text: text };
     sending.push(s);
     input.value = ''; drafts[cur] = ''; errorText = '';
-    if (!cur) pick.unit = u.id;
+    if (!cur && !u.single) pick.unit = u.id;
     if (seat(ai).code_only) $('aiSel').dataset.for = '-'; // 送るたびに選択を戻す
     write(PICK, pick);
     resize(); draw();
@@ -388,7 +391,7 @@
     window.api('wk_chat_send', cur ? { request_id: cur, ai: ai, text: text } : { unit_id: u.id, ai: ai, text: text }).then(function (d) {
       sending.splice(sending.indexOf(s), 1);
       add(d.message);
-      if (!from) { thread(d.request_id).loaded = true; if (!cur) { var typed = input.value; select(d.request_id); input.value = typed; } }
+      if (!from) { if (!d.joined) thread(d.request_id).loaded = true; if (!cur) { var typed = input.value; select(d.request_id); input.value = typed; } }
       draw();
     }, function (e) {
       sending.splice(sending.indexOf(s), 1);
@@ -457,7 +460,13 @@
   $('backBtn').addEventListener('click', function () { drafts[cur] = $('input').value; $('appView').dataset.view = 'list'; });
   $('search').addEventListener('input', drawList);
   $('aiSel').addEventListener('change', draw);
-  $('unitSel').addEventListener('change', function () { drawAi(true); draw(); });
+  $('unitSel').addEventListener('change', function () {
+    // 会話が1つだけの単位を選んだら、書きかけの文章ごと、その会話へ移る
+    var u = unitNow(), only = u && u.single && [...reqs.values()].find(function (r) { return r.unit_id === u.id; }), typed = $('input').value;
+    if (only) { $('unitSel').value = pick.unit || 'u_work_layer'; $('input').value = ''; select(only.id); if (typed) { $('input').value = typed; resize(); } }
+    else drawAi(true);
+    draw();
+  });
   $('input').addEventListener('input', function () { resize(); draw(); });
   $('input').addEventListener('keydown', function (e) {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229 || matchMedia('(pointer: coarse)').matches) return;

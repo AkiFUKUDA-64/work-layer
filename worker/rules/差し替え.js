@@ -17,10 +17,22 @@ function wkSha256_(s) { return P.sha256(s); }
 
 function wkEnsureRowCapacity_() {}
 
-function wkReadRows_(ss, sheetName) { return P.store.readRows(sheetName); }
+// 依頼を常に1つだけ持つ単位。何度送っても、完了した後でも、同じ1つに続ける
+var WK_SINGLE_UNITS = ['u_aitips'];
+
+/** まとめた依頼の行き先 { 元のid: まとめ先のid }。元の行は台帳に残し、一覧・詳細・記録・受け箱には出さない */
+function wkUnified_() { return JSON.parse(P.store.getProp('WORK_UNIFIED') || '{}'); }
+function wkUnifiedId_(id) { var m = wkUnified_(); return Object.prototype.hasOwnProperty.call(m, id) ? m[id] : id; }
+
+function wkReadRows_(ss, sheetName) {
+  var rows = P.store.readRows(sheetName);
+  if (sheetName !== '依頼' || P.run.exporting) return rows;
+  var m = wkUnified_();
+  return rows.filter(function (r) { return !Object.prototype.hasOwnProperty.call(m, r.id); });
+}
 
 function wkFindById_(ss, sheetName, id) {
-  var row = P.store.findById(sheetName, String(id));
+  var row = P.store.findById(sheetName, sheetName === '依頼' ? wkUnifiedId_(String(id)) : String(id));
   return row ? { row: row, rowIndex: row._row } : null;
 }
 
@@ -44,8 +56,24 @@ function wkHome(params) {
     var c = P.chat ? P.chat.summary(r.id) : null;
     if (c) r.chat = c;
   });
+  home.units.forEach(function (u) { if (WK_SINGLE_UNITS.indexOf(u.id) >= 0) u.single = true; });
   home.stream_seq = P.store.seq();
   return home;
+}
+
+// 1つだけの単位では、2つ目の依頼を作らず、今ある1つへ続きとして送る
+function wkSubmit(params) {
+  params = params || {};
+  var only = P.chat ? P.chat.only(params.unit_id) : '';
+  if (!only) return gas_wkSubmit(params);
+  wkAssertNoPiiForOwner_([params.unit_id, params.body, params.next_step]);
+  if (!String(params.body || '').trim()) throw wkErr_('BODY_REQUIRED', '依頼内容を入力してください');
+  P.chat.send({ request_id: only, text: params.body });
+  var r = wkFindById_(null, '依頼', only).row;
+  return {
+    ok: true, joined: true, progress_url: '',
+    request: { id: r.id, unit_id: r['単位id'], body: r['本文'], status: r['状態'], assignee: r['担当'], next_step: r['次の一手'], start_count: 0, fail_streak: 0, created_at: r['作成'], updated_at: r['更新'] }
+  };
 }
 
 // 画面の組み立てのたびに30分超通知を判定しない（本人が一覧を開いた時と、予約した時刻だけ判定する）
