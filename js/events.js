@@ -226,7 +226,17 @@
     notifyStatus({ state: 'idle' });
   }
 
+  // 送信直後などに短い間隔で数回だけ確認し、担当AIの着手を早く拾う
+  var burstTimers = [];
+  function burst() {
+    burstTimers.forEach(clearTimeout);
+    burstTimers = [600, 1500, 3000, 6000].map(function (ms) {
+      return setTimeout(function () { if (running) pollNow(); }, ms);
+    });
+  }
+
   window.WorkEvents = {
+    burst: burst,
     start: start,
     stop: stop,
     pollNow: pollNow,

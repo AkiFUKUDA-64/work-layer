@@ -1,0 +1,5 @@
+# 手元の確認用。.dev.vars にコピーして架空の値を入れる（.dev.vars はGit対象外）
+ALLOWED_EMAIL=owner@example.test
+MIGRATION_KEY=
+WORK_KEY_MUNIN=
+WORK_KEY_HUGIN=

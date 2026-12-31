@@ -1,0 +1,29 @@
+{
+  // 作業層API（台帳の正本）。既存の中継 work-layer-relay とは別のWorker。中継は上書きしない。
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "work-layer-api",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "build": { "command": "node build.mjs", "watch_dir": ["rules", "../gas"] },
+  "durable_objects": { "bindings": [{ "name": "LEDGER", "class_name": "WorkLedger" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WorkLedger"] }],
+  "observability": { "enabled": true },
+  // 公開してよい値だけを置く。秘密値は `wrangler secret put` で本人が登録する（docs/Cloudflare移行手順.md）。
+  "vars": {
+    "ALLOWED_ORIGINS": "https://akifukuda-64.github.io",
+    "OAUTH_CLIENT_ID": "1013596543182-2eb9993bmeap28i1k4lo65rrchccvkbq.apps.googleusercontent.com"
+  },
+  "env": {
+    // リハーサル用。台帳（Durable Object）は本番と完全に別になる。
+    "staging": {
+      "name": "work-layer-api-staging",
+      "durable_objects": { "bindings": [{ "name": "LEDGER", "class_name": "WorkLedger" }] },
+      "vars": {
+        "ALLOWED_ORIGINS": "https://akifukuda-64.github.io,http://localhost:8080",
+        "OAUTH_CLIENT_ID": "1013596543182-2eb9993bmeap28i1k4lo65rrchccvkbq.apps.googleusercontent.com",
+        "WORK_DISCORD_PREFIX": "[テスト]"
+      }
+    }
+  }
+}

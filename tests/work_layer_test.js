@@ -1,4 +1,4 @@
-// 独立「作業層API」（gas/ 9ファイル分割）合格条件 1〜8＋全防御＋認証・管理API連携検証の自動試験（すべて架空データ）
+// 独立「作業層API」（gas/ 10ファイル分割）合格条件 1〜8＋全防御＋認証・管理API連携検証の自動試験（すべて架空データ）
 // 実行: node tests/work_layer_test.js
 'use strict';
 var fs = require('fs');
@@ -9,7 +9,7 @@ var makeGas = require('./fake_gas').makeGas;
 
 var ROOT = path.join(__dirname, '..');
 var GAS_DIR = path.join(ROOT, 'gas');
-var GAS_FILES = ['定義.js', '認証.js', '台帳.js', '通知.js', '記憶.js', '承認.js', '依頼.js', '連携.js', 'API.js'];
+var GAS_FILES = ['定義.js', '認証.js', '台帳.js', '通知.js', '記憶.js', '承認.js', '依頼.js', '連携.js', '移行.js', 'API.js'];
 
 function makeWorkHarness(initialNowIso, opts) {
   opts = opts || {};
@@ -243,9 +243,16 @@ function makeWorkHarness(initialNowIso, opts) {
   };
 }
 
+// WK_BACKEND=worker で、同じ試験を Cloudflare 版エンジン（worker/）へ流す
+if (process.env.WK_BACKEND === 'worker') makeWorkHarness = require('./worker_harness').makeWorkHarness;
+
 var pass = 0;
+// 防御D はシートの行数上限と LockService、防御R は管理API側コードの試験で、Worker版には対象が無い（1000行超とトランザクション取り消しは tests/worker_engine_test.js で見る）
+var GAS_ONLY = /^防御[DR]\)/;
+var skipped = 0;
 function check(name, fn) {
-  fn();
+  if (process.env.WK_BACKEND === 'worker' && GAS_ONLY.test(name)) { skipped++; console.log('[対象外] ' + name); return; }
+  try { fn(); } catch (e) { if (process.env.KEEP) { console.log('[NG] ' + name + '\n   ' + (e.stack || e).split('\n').slice(0, 14).join('\n   ')); return; } throw e; }
   pass++;
   console.log('[PASS] ' + name);
 }

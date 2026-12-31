@@ -45,6 +45,12 @@ function doPost(e) {
   var action = String(body.action || '');
   var hasParams = Object.prototype.hasOwnProperty.call(body, 'params') && body.params !== undefined;
 
+  // 0. Cloudflare版へ移行済み（凍結中）なら書込を拒否（二重台帳の防止。gas/移行.js）
+  if (typeof wkFrozenReject_ === 'function') {
+    var frozen = wkFrozenReject_(action);
+    if (frozen) return wkJson_(frozen);
+  }
+
   // 1. 本人ログイン／ログアウト
   if (action === 'login') {
     if (hasParams && !wkIsPlainObject_(body.params)) {
