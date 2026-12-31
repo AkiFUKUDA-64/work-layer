@@ -18,7 +18,7 @@
 
   // ログイン状態は接続先ごとに別に持つ（切り戻したとき、元の接続先のログインがそのまま使える）
   var STORE = Backend.isWorker ? 'worklayer_session_worker' : 'worklayer_session';
-  var READS = { login: 1, logout: 1, wk_home: 1, wk_unit: 1, wk_records: 1, wk_graph: 1, wk_bridge_ops: 1, wk_bridge_rules: 1, wk_chat_open: 1 };
+  var READS = { login: 1, logout: 1, wk_home: 1, wk_unit: 1, wk_records: 1, wk_graph: 1, wk_bridge_ops: 1, wk_bridge_rules: 1, wk_chat_open: 1, wk_memory_open: 1 };
   var RETRY_WAIT_MS = [300, 1200];
 
   var Session = {

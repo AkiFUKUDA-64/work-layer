@@ -222,6 +222,8 @@ function wkDispatchAi_(action, params, ai) {
   if (action === 'wk_verify') return wkVerify(params, ai);
   if (action === 'wk_route') return wkRoute(params, ai);
   if (action === 'wk_memory') return wkMemory(params, ai);
+  if (action === 'wk_propose') return wkPropose(params, ai);
+  if (action === 'wk_recall') return wkRecall(params, ai);
   if (action === 'wk_gate') return wkGate(params, ai);
   if (action === 'wk_claim') return wkClaim(params, ai);
   if (action === 'wk_missing') return wkMissing(params, ai);

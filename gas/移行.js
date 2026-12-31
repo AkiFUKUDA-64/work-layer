@@ -7,7 +7,7 @@ var WK_PROP_WORKER_URL = 'WORKER_API_URL';
 var WK_PROP_WORKER_MIGRATION_KEY = 'WORKER_MIGRATION_KEY';
 var WK_PROP_FROZEN = 'WORK_LEDGER_FROZEN';
 var WK_LEDGER_FORMAT = 'work-layer-ledger/1';
-var WK_FROZEN_READ_ACTIONS = ['login', 'logout', 'wk_home', 'wk_unit', 'wk_records', 'wk_graph', 'wk_bridge_ops', 'wk_bridge_rules'];
+var WK_FROZEN_READ_ACTIONS = ['login', 'logout', 'wk_home', 'wk_unit', 'wk_records', 'wk_graph', 'wk_memory_open', 'wk_bridge_ops', 'wk_bridge_rules'];
 
 /** 凍結中（移行後）に書込系アクションを拒否する。二重台帳を防ぐための入口ガード */
 function wkFrozenReject_(action) {

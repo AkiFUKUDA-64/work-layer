@@ -38,7 +38,7 @@ export async function run(ctx, conf) {
       flush();
       const t = { ...calls.get(u.toolCallId), ...Object.fromEntries(Object.entries(u).filter(([, v]) => v != null)) };
       calls.set(u.toolCallId, t);
-      if (!/\bwork_(?:gate|report|verify|route)\b/.test(t.title || '')) ctx.step(u.toolCallId, opOf(t), t.status === 'completed' ? 'done' : t.status === 'failed' ? 'failed' : 'running');
+      if (!/\bwork_(?:gate|report|verify|route|recall|remember|memory)\b/.test(t.title || '')) ctx.step(u.toolCallId, opOf(t), t.status === 'completed' ? 'done' : t.status === 'failed' ? 'failed' : 'running');
     }
   };
   createInterface({ input: child.stdout }).on('line', async (line) => {
@@ -51,7 +51,7 @@ export async function run(ctx, conf) {
     } else if (m.method === 'session/update') update(m.params.update);
     else if (m.method === 'session/request_permission') {
       const t = { ...calls.get(m.params.toolCall.toolCallId), ...m.params.toolCall };
-      const mine = /\bwork_(?:gate|report|verify|route)\b/.test(t.title || '');
+      const mine = /\bwork_(?:gate|report|verify|route|recall|remember|memory)\b/.test(t.title || '');
       const r = mine ? { allow: true } : await ctx.permit(opOf(t));
       const o = m.params.options.find((x) => x.kind === (r.allow ? 'allow_once' : 'reject_once'));
       write({ id: m.id, result: { outcome: ctx.signal.aborted || !o ? { outcome: 'cancelled' } : { outcome: 'selected', optionId: o.optionId } } });

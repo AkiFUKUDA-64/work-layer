@@ -13,6 +13,7 @@ var ASSETS = [
   'js/work.js?v=7',
   'js/app.js?v=7',
   'js/chat.js?v=7',
+  'js/memory.js?v=7',
   'css/app.css?v=7',
   'css/chat.css?v=7',
   'manifest.webmanifest',

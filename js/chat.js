@@ -306,6 +306,7 @@
     $('input').value = drafts[cur] || '';
     $('aiSel').dataset.for = '-';
     $('appView').dataset.view = 'chat';
+    window.MemoryView.close();
     $('menu').open = false;
     history.replaceState(null, '', cur ? '#' + cur : location.pathname + location.search);
     if (cur) load(cur);
@@ -375,6 +376,7 @@
       if (!t.msgs.has(m.message.id)) t.partial.set(m.message.id, m.message);
       if (m.message.request_id !== cur) return;
     } else if (m.type === 'agents') agents = m;
+    if (m.type === 'patch') window.MemoryView.changed();
     draw();
   }
 
@@ -383,7 +385,7 @@
     showLogin: function (note) {
       window.WorkLive.stop();
       home = null; reqs.clear(); threads.clear(); sending = []; drafts = {}; cur = '';
-      $('timeline').replaceChildren(); $('list').replaceChildren(); $('input').value = '';
+      window.MemoryView.close(); $('timeline').replaceChildren(); $('list').replaceChildren(); $('input').value = '';
       $('appView').hidden = true; $('loginView').hidden = false;
       $('loginNote').textContent = note || ''; $('loginNote').hidden = !note;
     },
@@ -401,6 +403,7 @@
     }
   };
 
+  $('memBtn').addEventListener('click', function () { drafts[cur] = $('input').value; $('appView').dataset.view = 'chat'; window.MemoryView.open({ seat: seat, el: el, unitName: function (id) { var u = units.get(id); return u ? u.name : id; }, back: function () { window.MemoryView.close(); $('appView').dataset.view = 'list'; }, failed: failed }); });
   $('newBtn').addEventListener('click', function () { select(''); });
   $('backBtn').addEventListener('click', function () { drafts[cur] = $('input').value; $('appView').dataset.view = 'list'; });
   $('search').addEventListener('input', drawList);

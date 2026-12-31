@@ -434,6 +434,43 @@ check('7) 強さ検算: S=0.237（小数第3位まで・同日重複排除・未
   assert.strictEqual(edge.label, '0.237');
 });
 
+check('7b) 記憶の候補: 各AIは候補を出すだけ、採否と書き込みはムニン、使った記録は実在する記憶だけ', function () {
+  var h = makeWorkHarness('2026-12-31T12:00:00+09:00');
+  h.ctx.wkInit();
+  var cand = function () { return h.owner('wk_graph').data.candidates; };
+  var c1 = h.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '改行\nと|縦線を含む候補', body: '詳細1行目\n詳細2行目 | 縦線' }).data;
+  assert.strictEqual(c1.candidate_id, 'C001');
+  assert.deepStrictEqual([cand()[0].summary, cand()[0].body, cand()[0].by], ['改行 と｜縦線を含む候補', '詳細1行目\n詳細2行目 | 縦線', 'フギン']);
+  assert.strictEqual(h.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '改行 と｜縦線を含む候補' }).data.accepted, false);
+  assert.strictEqual(h.ai('フギン', 'wk_memory', { candidate_id: 'C001' }).code, 'FORBIDDEN_ROLE');
+  assert.strictEqual(h.owner('wk_graph').data.memories.length, 0);
+  var next = h.ai('ムニン', 'wk_next', {}).data; assert.strictEqual(next.memory_candidates.length, 1);
+  assert.strictEqual(h.ai('フギン', 'wk_next', {}).data.memory_candidates.length, 0);
+  assert.strictEqual(h.ai('ムニン', 'wk_memory', { candidate_id: 'C001' }).data.id, 'M001');
+  assert.strictEqual(cand().length, 0);
+  assert.strictEqual(h.ai('ムニン', 'wk_memory', { candidate_id: 'C001' }).code, 'CANDIDATE_NOT_FOUND');
+  // 番号は使い回さない。更新は元の本文を残して書き足す
+  assert.strictEqual(h.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '更新案', body: '追記分', target_id: 'M001' }).data.candidate_id, 'C002');
+  assert.strictEqual(h.ai('ムニン', 'wk_memory', { candidate_id: 'C002' }).data.id, 'M001');
+  assert.strictEqual(h.owner('wk_memory_open', { id: 'M001' }).data.text, '詳細1行目\n詳細2行目 | 縦線\n\n追記分');
+  h.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '見送り用' });
+  assert.strictEqual(h.ai('ムニン', 'wk_memory', { candidate_id: 'C003', reject: true, reason: '一時的' }).data.rejected, true);
+  assert.strictEqual(h.owner('wk_graph').data.memories.length, 1);
+  // 報告の候補も本文ごと残る。索引に無い記憶idは数えない
+  var r = h.owner('wk_submit', { unit_id: 'u_lms', body: '【架空】候補つき報告' }).data.request.id;
+  h.ai('フギン', 'wk_next', { start: true, request_id: r });
+  assert.strictEqual(h.ai('フギン', 'wk_recall', { request_id: r, ids: ['M001'] }).data.memories[0].id, 'M001');
+  assert.strictEqual(h.ai('フギン', 'wk_recall', { request_id: r, ids: ['M999'] }).code, 'MEMORY_NOT_FOUND');
+  assert.strictEqual(h.ai('フギン', 'wk_recall', { ids: ['M001'], peek: true }).code, 'REQUEST_NOT_FOUND');
+  var rep = h.ai('フギン', 'wk_report', { request_id: r, result: '結果', used_memory_ids: ['M001', 'M999'], memory_candidates: ['文字列の候補', { summary: '表形式の候補', body: '中身' }] }).data;
+  assert.deepStrictEqual(rep.unknown_memory_ids, ['M999']);
+  assert.strictEqual(h.rows('記憶使用').length, 1);
+  assert.deepStrictEqual(cand().map(function (c) { return c.summary; }), ['文字列の候補', '表形式の候補']);
+  // 個人情報は候補の段階で全体停止し、保存しない
+  assert.strictEqual(h.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '連絡先', body: 'leak@example.test' }).stopped, true);
+  assert.strictEqual(JSON.stringify(cand()).indexOf('leak@') < 0, true);
+});
+
 check('8) 進捗ファイルが状態変更ごとに更新', function () {
   var h8 = makeWorkHarness('2026-12-31T09:00:00+09:00');
   h8.ctx.wkInit();
@@ -767,6 +804,7 @@ check('防御I) 本人確認待ち完了・無効カード復帰・記憶id原�
   var sub1 = h.owner('wk_submit', { unit_id: 'u_lms', body: '【架空】本人確認待ち完了テスト' });
   var r1 = sub1.data.request.id;
   h.ai('フギン', 'wk_next', { start: true, request_id: r1 });
+  h.ai('ムニン', 'wk_memory', { unit_id: 'u_lms', summary: '架空の記憶' }); // M001
   // 途中書き込み防止テスト: 2件目の記憶idが不正なら1件目も書かれない
   var badRep = h.ai('フギン', 'wk_report', { request_id: r1, result: '報告', used_memory_ids: ['M001', 'bad/id'] });
   assert.strictEqual(badRep.code, 'INVALID_MEMORY_ID');

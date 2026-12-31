@@ -5,7 +5,7 @@ import { createRules } from './generated/rules.js';
 import { Store, TABLES } from './store.js';
 import { Chat, CHAT_ACTIONS } from './chat.js';
 
-const READ_ACTIONS = new Set(['wk_home', 'wk_unit', 'wk_records', 'wk_graph', 'wk_bridge_ops', 'wk_bridge_rules', 'wk_chat_open']);
+const READ_ACTIONS = new Set(['wk_home', 'wk_unit', 'wk_records', 'wk_graph', 'wk_bridge_ops', 'wk_bridge_rules', 'wk_chat_open', 'wk_memory_open']);
 const RECEIPT_TTL_MS = 7 * 86400000;
 const STREAM_KEEP = 20000;
 const OUTBOX_MAX_TRIES = 5;

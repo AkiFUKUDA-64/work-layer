@@ -1,5 +1,5 @@
 // 常駐サーバーの通し試験: 本物のClaude CLI（通信先だけ偽物）＋偽ACP＋偽Muse ＋ 本物のworkerd。すべて架空データ。
-// 実行: (cd worker && npm ci) && (cd agent-server && npm ci) && node tests/agent_server_test.js [組]   組 = a|b|c（省略で全部）
+// 実行: (cd worker && npm ci) && (cd agent-server && npm ci) && node tests/agent_server_test.js [組]   組 = a|b|c|d（省略で全部）
 'use strict';
 const fs = require('fs'), path = require('path'), assert = require('assert');
 const { startWorker, WATCH_KEY, KEYS } = require('./worker_runtime');
@@ -177,6 +177,43 @@ async function groupB() {
 }
 
 // 席の区別: Claude席／Claude Code、Gemini席／Antigravity
+async function groupD() {
+  const { w, h, o, end } = await setup();
+  try {
+    const mem = () => o.do('wk_graph', {}), until = async (fn, label) => { for (let i = 0; i < 200; i++) { const g = await mem(); if (fn(g)) return g; await sleep(50); } throw new Error('時間切れ: ' + label + JSON.stringify(await mem())); };
+    const { request_id: id } = await o.do('wk_chat_send', { unit_id: 'u_lms', ai: 'フギン', text: '記憶テスト' });
+    await idle(o, id, '候補出し');
+    const g = await until((x) => x.memories.length === 1 && !x.candidates.length, 'ムニンの整理');
+    assert.strictEqual(g.memories[0].summary, '同期は60分ごとに動かす');
+    assert.ok(/制限にかかる/.test((await o.do('wk_memory_open', { id: 'M001' })).text));
+    assert.strictEqual(o.of(id, 'note').filter((m) => /記憶の候補/.test(m.text)).length, 2);
+    ok('D1. AIは候補を出すだけ。ムニンが起動して、残す候補を書き、残さない候補を見送る');
+
+    const { request_id: use } = await o.do('wk_chat_send', { unit_id: 'u_lms', ai: 'フギン', text: '記憶を使うテスト' });
+    await o.until(() => o.of(use, 'step').some((m) => /記憶を参照: M001/.test(m.text)), '参照の表示'); await idle(o, use, '参照');
+    const g2 = await mem();
+    assert.deepStrictEqual(g2.memories[0].used_by, ['フギン']);
+    assert.ok(/work_recall/.test(h.ai.seen.at(-2).system + h.ai.seen.at(-2).words) && /M001/.test(h.ai.seen.at(-2).system + h.ai.seen.at(-2).words));
+    ok('D2. 次の会話へ索引が渡り、本文を開いた記憶だけが使用として記録される');
+
+    // 整理に失敗しても起動を繰り返さない。次の候補が来たときに残りも一緒に扱う
+    const starts = () => (h.log().match(/起動 ムニン/g) || []).length, before = starts();
+    await w.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '失敗する候補' });
+    for (let i = 0; i < 100 && starts() === before; i++) await sleep(50);
+    await sleep(1200); assert.strictEqual(starts(), before + 1); assert.strictEqual((await mem()).candidates.length, 1);
+    await w.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '新しい候補' });
+    await until((x) => x.memories.length === 2 && x.candidates.length === 1, '次の候補');
+    assert.strictEqual(starts(), before + 2);
+    ok('D3. 整理が済まない候補があっても起動を繰り返さず、候補は残る');
+
+    // 全体停止中は書けず、整理も起動しない
+    await o.do('wk_stop', { scope: 'global', reason: '架空の停止' });
+    assert.strictEqual((await w.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '停止中の候補' })).code, 'GLOBAL_STOPPED');
+    assert.strictEqual((await w.ai('フギン', 'wk_memory', { unit_id: 'u_lms', summary: '直接書く' })).code, 'FORBIDDEN_ROLE');
+    ok('D4. 停止中は候補も受け付けず、ムニン以外は記憶に書けない');
+  } finally { await end(); }
+}
+
 async function groupC() {
   const { h, o, end } = await setup();
   try {
@@ -260,7 +297,7 @@ async function groupC() {
 }
 
 (async () => {
-  for (const [k, f] of [['a', groupA], ['b', groupB], ['c', groupC]]) if (!only || only === k) await f();
+  for (const [k, f] of [['a', groupA], ['b', groupB], ['c', groupC], ['d', groupD]]) if (!only || only === k) await f();
   console.log(ok.n + ' 件 ok');
   process.exit(0);
 })().catch((e) => { console.error('FAIL', e); process.exit(1); });

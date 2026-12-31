@@ -97,6 +97,27 @@ const SHOT = process.env.SHOT_DIR;
 await say('Claudeとして相談', 'Claude'); await b.until(`/Claude席 は今使えません.*代用していません/s.test(document.getElementById('timeline').innerText)`); await shot('8_Claude席');
     ok('7b. 席と起動先を分けて表示。Antigravity・Claude Codeは自動で選ばれず、送った後はおまかせに戻る');
 
+    // 記憶: 2つの席が同じ記憶を使うと、つながり・索引・候補が画面に出る
+    await fresh('u_lms'); await say('記憶テスト', 'フギン'); await b.until(`/記憶の候補を出しました/.test(document.getElementById('timeline').innerText)`, 10000); await idle();
+    const seen = () => w.post({ action: 'wk_graph', key: login.key, params: {} }).then((r) => r.data);
+    for (let i = 0; i < 100 && !(await seen()).memories.length; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual((await seen()).memories.length, 1);
+    await w.ai('フギン', 'wk_propose', { unit_id: 'u_lms', summary: '<img src=x onerror=window.__xss=1> 見送る候補', body: '架空の詳細' });
+    for (const [unit, ai] of [['u_lms', 'フギン'], ['u_hakosuu', 'Claude Code']]) { await fresh(unit); await say('記憶を使うテスト', ai); await b.until(`/記憶を参照: M001/.test(document.getElementById('timeline').textContent) `, 10000); await idle(); }
+    await b.js(`document.getElementById('memBtn').click()`); const mem = () => b.js(`document.getElementById('memView').innerText`);
+    await b.until(`!!document.querySelector('.mem-table')`, 10000, '強さの表');
+    assert.ok(/1\.00/.test(await mem())); await shot('9_記憶_つながり');
+    await b.js(`document.querySelector('.mem-graph [data-ai="フギン"]').dispatchEvent(new MouseEvent('click'))`);
+    await b.until(`/M001 /.test(document.querySelector('.mem-used').innerText)`);
+    await b.js(`document.querySelector('[data-tab=index]').click()`); await b.js(`document.querySelector('.mem-item').open = true`);
+    await b.until(`/60分ごと/.test(document.querySelector('.mem-body').innerText)`); await shot('10_記憶_索引');
+    await b.js(`document.querySelector('[data-tab=cand]').click()`); await mem();
+    assert.ok(!(await b.js(`!!window.__xss`)));
+    if (SHOT) { await b.js(`document.querySelector('[data-tab=graph]').click()`); await size(390, true); await shot('11_記憶_スマホ'); await size(1280); }
+    await b.js(`document.querySelector('.row').click()`);
+    assert.ok(await b.js(`document.getElementById('memView').hidden && !document.getElementById('chatView').hidden`));
+    ok('7c. 記憶: 共有の強さが線と表で出て、索引から本文を読める。会話を選ぶと戻る');
+
     await b.js(`window.confirm = () => true; document.getElementById('stopAll').click()`);
     await b.until(`/すべて停止中/.test(document.getElementById('banner').innerText)`);
     await b.js(`document.querySelector('#banner button').click()`); await b.until(`document.getElementById('banner').hidden`);
@@ -112,7 +133,7 @@ await say('Claudeとして相談', 'Claude'); await b.until(`/Claude席 は今�
     }
     await shot('5_スマホ_会話');
     await b.js(`document.getElementById('backBtn').click()`);
-    assert.ok(await b.js(`document.querySelector('.side').offsetWidth === innerWidth && document.querySelector('.main').offsetWidth === 0`)); await shot('6_スマホ_一覧');
+    assert.ok(await b.js(`document.querySelector('.side').offsetWidth === innerWidth && document.getElementById('chatView').offsetWidth === 0`)); await shot('6_スマホ_一覧');
     ok('9. 1280px・390pxとも横はみ出しなし。スマホは一覧と会話を1画面ずつ');
     assert.deepStrictEqual(b.errors.filter((e) => !/favicon|accounts\.google/.test(e)), []);
     ok('10. 画面のエラー0件（本番と同じCSP）');

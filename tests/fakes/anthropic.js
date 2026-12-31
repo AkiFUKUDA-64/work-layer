@@ -22,6 +22,8 @@ module.exports = () => new Promise((ready) => {
       else if (/鍵のcatテスト/.test(ask)) out = [{ tool: 'Bash', input: { command: 'cat .env' } }];
       else if (/許可テスト/.test(ask)) out = [{ tool: 'Bash', input: { command: 'touch made.txt' } }];
       else if (/長い作業/.test(ask)) out = [{ tool: 'Bash', input: { command: 'touch started.txt; sleep 61.73; touch finished.txt' } }];
+      else if (/記憶テスト/.test(ask)) out = [{ tool: 'mcp__work__work_remember', input: { summary: '同期は60分ごとに動かす', body: '短くすると制限にかかる。60分ごとで安定。' } }, { tool: 'mcp__work__work_remember', input: { summary: '見送る: 今日だけの状況' } }];
+      else if (/記憶を使うテスト/.test(ask)) out = [{ tool: 'mcp__work__work_recall', input: { ids: ['M001'] } }];
       else if (/番号テスト/.test(ask)) out = [{ text: '連絡先は 090-1234-5678 です。' }];
       else if (/長文テスト/.test(ask)) out = [{ text: '一つ目の文です。'.repeat(40), slow: 25 }];
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });

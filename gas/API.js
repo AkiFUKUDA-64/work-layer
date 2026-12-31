@@ -14,6 +14,7 @@ var WK_OWNER_DISPATCH = {
   wk_resume: function (p) { return wkResume(p); },
   wk_graph: function (p) { return wkGraph(p); },
   wk_records: function (p) { return wkRecords(p); },
+  wk_memory_open: function (p) { return wkMemoryOpen(p); },
   wk_bridge_ops: function (p) { return wkBridgeOps(p); },
   wk_bridge_rules: function (p) { return wkBridgeRules(p); },
   wk_bridge_rule_decide: function (p) { return wkBridgeRuleDecide(p); }

@@ -15,6 +15,13 @@ require('readline').createInterface({ input: process.stdin }).on('line', async (
   ok({ turnId });
   const text = p.input.map((x) => x.text).join('\n');
   const emit = (method, params) => out({ method, params: { sessionId, ...params } });
+  if (/^候補:/m.test(text) && /今ある記憶:/.test(text)) {
+    // 記憶の整理役。「見送る」を含む候補は見送り、ほかは書く。「失敗」を含むものは何もしない
+    for (const [, id, rest] of text.matchAll(/^- (C\d+)（.*?）(.*)$/gm)) {
+      if (/失敗/.test(rest)) continue;
+      await fetch(mcp.url, { method: 'POST', headers: { ...mcp.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'work_memory', arguments: /見送る/.test(rest) ? { candidate_id: id, reject: true, reason: '一時的' } : { candidate_id: id } } }) });
+    }
+  }
   if (/work_route で記録/.test(text)) {
     // コードの依頼なら code: true で振り分ける。それ以外は、わざと宣言なしでコード制作専用のAIを先に選び、断られたら次の候補を選ぶ
     const code = /コードを作って/.test(text.split('【本人】').at(-1));

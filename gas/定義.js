@@ -34,6 +34,8 @@ var WK_STALLED_MS = 24 * 3600 * 1000;
 var WK_OVERDUE_ROUTE_MS = 30 * 60 * 1000;
 var WK_SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
 var WK_MEMORY_ATTACH_MAX = 10;
+var WK_CANDIDATE_NAME = '候補.md';   // 各AIが出した記憶の候補。採否はムニンが決める
+var WK_CANDIDATE_MAX = 200;
 var WK_HALF_LIFE_DAYS = 14;
 var WK_OVERDUE_MAX_ENTRIES = 100;
 
@@ -57,12 +59,12 @@ var WK_GATE_KIND_LABEL = {
 
 var WK_OWNER_ACTIONS = [
   'wk_home', 'wk_unit', 'wk_submit', 'wk_assign', 'wk_decide',
-  'wk_done', 'wk_stop', 'wk_resume', 'wk_graph', 'wk_records',
+  'wk_done', 'wk_stop', 'wk_resume', 'wk_graph', 'wk_records', 'wk_memory_open',
   'wk_bridge_ops', 'wk_bridge_rules', 'wk_bridge_rule_decide'
 ];
 var WK_AI_ACTIONS = [
   'wk_next', 'wk_report', 'wk_verify', 'wk_route',
-  'wk_memory', 'wk_gate', 'wk_claim', 'wk_missing'
+  'wk_memory', 'wk_propose', 'wk_recall', 'wk_gate', 'wk_claim', 'wk_missing'
 ];
 
 var WK_AI_PROP_ALIASES = {

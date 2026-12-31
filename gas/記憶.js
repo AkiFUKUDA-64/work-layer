@@ -1,6 +1,6 @@
 // 作業層API — 記憶.js
 // 役割: Drive「AI管理/作業層/記憶/索引.md」と項目本文の読み書き（ムニン専用・本人承認不要）、
-//       関連記憶最大10行添付、記憶共有強さ S(a,b) の計算、2D記憶グラフ用データ生成。
+//       各AIからの候補の受付（採否はムニン）、使った記憶の記録、関連記憶最大10行添付、記憶共有強さ S(a,b) の計算、2D記憶グラフ用データ生成。
 
 function wkParseMemoryIndex_(text) {
   var lines = String(text || '').split(/\r?\n/);
@@ -39,6 +39,138 @@ function wkRelatedMemories_(st, unitId, field, limit) {
     else if (field && m.field === field) sameField.push(m);
   }
   return exact.concat(sameField).slice(0, limit);
+}
+
+// ---------- 記憶の候補（各AIが出し、ムニンが採否を決めて書く） ----------
+// 候補.md の1行 = 1件: - [C001] (単位id/分野) 要約 | by:AI | req:依頼id | target:記憶id | at:YYYY-MM-DD | detail:"JSON文字列"
+
+function wkCandidateFile_(st) {
+  var it = st.folders.memory.getFilesByName(WK_CANDIDATE_NAME);
+  return it.hasNext() ? it.next() : null;
+}
+
+function wkReadCandidates_(st) {
+  var f = wkCandidateFile_(st), text = f ? f.getBlob().getDataAsString() : '';
+  var next = text.match(/<!-- next:(\d+) -->/);
+  var items = [];
+  text.split(/\r?\n/).forEach(function (line) {
+    var m = line.match(/^- \[(C\d+)\] \(([^\/)]+)\/([^)]+)\) (.+?) \| by:([^|]*) \| req:(\S*) \| target:(\S*) \| at:(\d{4}-\d{2}-\d{2}) \| detail:(".*")$/);
+    if (!m) return;
+    var detail = '';
+    try { detail = JSON.parse(m[9]); } catch (e) { detail = ''; }
+    items.push({ id: m[1], unit_id: m[2], field: m[3], summary: m[4], by: m[5].trim(), request_id: m[6], target_id: m[7], at: m[8], body: detail });
+  });
+  return { next: next ? Number(next[1]) : 1, items: items };
+}
+
+function wkSaveCandidates_(st, c) {
+  var text = '# 作業層 記憶の候補（採否はムニン）\n<!-- next:' + c.next + ' -->\n\n' + c.items.map(function (x) {
+    return '- [' + x.id + '] (' + x.unit_id + '/' + x.field + ') ' + x.summary + ' | by:' + x.by + ' | req:' + x.request_id + ' | target:' + x.target_id + ' | at:' + x.at + ' | detail:' + JSON.stringify(x.body);
+  }).join('\n') + '\n';
+  var f = wkCandidateFile_(st);
+  if (f) f.setContent(text); else st.folders.memory.createFile(WK_CANDIDATE_NAME, text, 'text/markdown');
+}
+
+function wkOneLine_(s, max) {
+  return String(s == null ? '' : s).replace(/[\r\n]+/g, ' ').replace(/\|/g, '｜').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+/** 候補を受け付ける。同じ単位に同じ要約の記憶・候補があれば重ねない。戻り値は受け付けた候補id */
+function wkAddCandidates_(st, list, ai, unitId, field, reqId) {
+  var c = wkReadCandidates_(st), memories = wkListMemories_(st), added = [];
+  (list || []).slice(0, 5).forEach(function (raw) {
+    var o = raw && typeof raw === 'object' ? raw : { summary: raw };
+    var summary = wkOneLine_(o.summary || o.text || o.body, 200);
+    if (!summary || c.items.length >= WK_CANDIDATE_MAX) return;
+    var same = function (x) { return x.unit_id === unitId && x.summary === summary; };
+    if (c.items.some(same) || memories.some(same)) return;
+    var target = String(o.target_id || '').trim();
+    if (!memories.some(function (m) { return m.id === target; })) target = '';
+    var id = 'C' + ('000' + c.next).slice(-Math.max(3, String(c.next).length));
+    c.next++;
+    c.items.push({ id: id, unit_id: unitId, field: field, summary: summary, by: ai, request_id: reqId || '', target_id: target, at: wkTodayJst_(), body: String(o.body || o.detail || '').slice(0, 2000) });
+    added.push(id);
+  });
+  if (added.length) wkSaveCandidates_(st, c);
+  return added;
+}
+
+/** 使った記憶を記録する。索引に無いidは数えない（強さの計算に実在しない記憶が混ざらないように）。形式不正は全体を断る */
+function wkRecordMemoryUse_(st, ids, ai, reqId) {
+  var known = {}, valid = [], unknown = [], seen = {}, written = 0;
+  wkListMemories_(st).forEach(function (m) { known[m.id] = true; });
+  (ids || []).forEach(function (raw) {
+    var id = String(raw || '').trim();
+    if (!id || seen[id]) return;
+    if (!/^[A-Za-z0-9_-]{1,32}$/.test(id)) throw wkErr_('INVALID_MEMORY_ID', '記憶idの形式が不正です: ' + id.slice(0, 20));
+    seen[id] = true;
+    (known[id] ? valid : unknown).push(id);
+  });
+  var today = wkTodayJst_(), sh = st.ss.getSheetByName('記憶使用'), done = {};
+  wkReadRows_(st.ss, '記憶使用').forEach(function (r) { if (r['日付'] === today && r['AI'] === ai && r['依頼id'] === reqId) done[r['記憶id']] = true; });
+  valid.forEach(function (id) { if (!done[id]) { wkAppendRow_(sh, [today, ai, id, reqId]); written++; } });
+  return { valid: valid, unknown: unknown, written: written };
+}
+
+function wkMemoryText_(st, m) {
+  var it = st.folders.memory.getFilesByName(m.file);
+  return it.hasNext() ? it.next().getBlob().getDataAsString() : m.summary;
+}
+
+/** 先頭の見出しと属性を除いた本文 */
+function wkMemoryBody_(st, m) {
+  return wkMemoryText_(st, m).replace(/^# .*\n+(?:- .*\n)*\n*/, '').trim();
+}
+
+/** どのAIも使える。候補を1件出す（記憶には書かない） */
+function wkPropose(params, ai) {
+  return wkWithLock_(function () {
+    params = params || {};
+    var st = wkStorage_();
+    var reqId = String(params.request_id || '').trim(), unitId = String(params.unit_id || '').trim();
+    var rf = reqId ? wkFindById_(st.ss, '依頼', reqId) : null;
+    if (rf) unitId = rf.row['単位id'];
+    var piiStop = wkGuardPiiOrStop_(st, [params.summary, params.body, params.target_id, params.unit_id, params.request_id], ai, unitId, reqId);
+    if (piiStop) return piiStop;
+    if (wkGetGlobalStop_().active) throw wkErr_('GLOBAL_STOPPED', '全体停止中のため候補を受け付けられません');
+    if (reqId && !rf) throw wkErr_('REQUEST_NOT_FOUND', '依頼が見つかりません');
+    var uf = wkFindById_(st.ss, '単位', unitId);
+    if (!uf) throw wkErr_('UNIT_NOT_FOUND', '単位が見つかりません');
+    if (!wkOneLine_(params.summary, 200)) throw wkErr_('INVALID_PARAMS', 'summary は必須です');
+    var added = wkAddCandidates_(st, [params], ai, unitId, uf.row['分野'], reqId);
+    if (added.length) wkAppendEvent_(st.ss, unitId, reqId, ai, '記憶の候補: ' + added[0] + ' (' + wkOneLine_(params.summary, 60) + ')');
+    return { ok: true, candidate_id: added[0] || '', accepted: added.length > 0, reason: added.length ? '' : '同じ内容が既にあるか、候補がいっぱいです' };
+  });
+}
+
+/** どのAIも使える。記憶の本文を開き、使った記憶として記録する */
+function wkRecall(params, ai) {
+  return wkWithLock_(function () {
+    params = params || {};
+    var st = wkStorage_(), reqId = String(params.request_id || '').trim();
+    var ids = (Array.isArray(params.ids) ? params.ids : [params.id]).slice(0, WK_MEMORY_ATTACH_MAX);
+    var piiStop = wkGuardPiiOrStop_(st, [params.ids, params.id, params.request_id], ai, '', reqId);
+    if (piiStop) return piiStop;
+    if (wkGetGlobalStop_().active) throw wkErr_('GLOBAL_STOPPED', '全体停止中です');
+    var peek = params.peek === true && ai === 'ムニン'; // 整理のための読み取りは「使った」に数えない
+    if (!peek && !wkFindById_(st.ss, '依頼', reqId)) throw wkErr_('REQUEST_NOT_FOUND', '依頼が見つかりません');
+    if (!peek) ids = wkRecordMemoryUse_(st, ids, ai, reqId).valid;
+    var out = wkListMemories_(st).filter(function (m) { return ids.indexOf(m.id) >= 0; }).map(function (m) {
+      return { id: m.id, summary: m.summary, updated: m.updated, text: wkMemoryText_(st, m) };
+    });
+    if (!out.length) throw wkErr_('MEMORY_NOT_FOUND', 'その記憶は索引にありません');
+    return { ok: true, memories: out };
+  });
+}
+
+/** 本人が記憶・候補の中身を読む */
+function wkMemoryOpen(params) {
+  var st = wkStorage_(), id = String((params && params.id) || '').trim();
+  var c = wkReadCandidates_(st).items.filter(function (x) { return x.id === id; })[0];
+  if (c) return { id: c.id, summary: c.summary, text: c.body || c.summary };
+  var m = wkListMemories_(st).filter(function (x) { return x.id === id; })[0];
+  if (!m) throw wkErr_('MEMORY_NOT_FOUND', '記憶が見つかりません');
+  return { id: m.id, summary: m.summary, text: wkMemoryBody_(st, m) };
 }
 
 // ---------- 記憶共有グラフの強さ計算 ----------
@@ -224,6 +356,7 @@ function wkGraph(params) {
       return { id: a, name: a, units: aiMap[a].units, fields: Object.keys(aiMap[a].fields), usage_total: aiMap[a].usage_total };
     }),
     memories: memNodes,
+    candidates: wkReadCandidates_(st).items,
     ai_edges: aiEdges,
     ai_memory_edges: aiMemEdges
   };
@@ -234,19 +367,32 @@ function wkMemory(params, ai) {
   return wkWithLock_(function () {
     params = params || {};
     var st = wkStorage_();
-    var unitId = String(params.unit_id || '').trim();
-    var summary = String(params.summary || '').replace(/[\r\n]+/g, ' ').trim();
+    // 候補から書くときは、指定のない欄を候補の内容で補う
+    var candId = String(params.candidate_id || '').trim();
+    var cands = candId ? wkReadCandidates_(st) : null;
+    var cand = cands ? cands.items.filter(function (x) { return x.id === candId; })[0] : null;
+    var from = cand || {};
+    var unitId = String(params.unit_id || from.unit_id || '').trim();
+    var summary = wkOneLine_(params.summary || from.summary, 200);
     var body = String(params.body || '').trim();
-    var rawField = String(params.field || '').trim();
-    var rawMemId = String(params.id || '').trim();
+    var rawField = String(params.field || (params.unit_id ? '' : from.field) || '').trim();
+    var rawMemId = String(params.id || from.target_id || '').trim();
     var reqId = String(params.request_id || '').trim();
 
     // id・request_id・field・unitId を含む全欄 PII 検査（オブジェクト含め生入力を検査し記憶ファイル名・出来事へ生値を残さない）
-    var piiStop = wkGuardPiiOrStop_(st, [params.summary, params.body, params.field, params.unit_id, params.id, params.request_id], ai, unitId, reqId);
+    var piiStop = wkGuardPiiOrStop_(st, [params.summary, params.body, params.field, params.unit_id, params.id, params.request_id, params.candidate_id, params.reason], ai, unitId, reqId);
     if (piiStop) return piiStop;
 
     var gs = wkGetGlobalStop_();
     if (gs.active) throw wkErr_('GLOBAL_STOPPED', '全体停止中のため記憶を書き込めません');
+    if (candId && !cand) throw wkErr_('CANDIDATE_NOT_FOUND', 'その候補は処理済みか、見つかりません');
+    var dropCandidate = function () { cands.items = cands.items.filter(function (x) { return x.id !== candId; }); wkSaveCandidates_(st, cands); };
+    if (params.reject === true) {
+      if (!cand) throw wkErr_('INVALID_PARAMS', '見送るには candidate_id が必要です');
+      dropCandidate();
+      wkAppendEvent_(st.ss, cand.unit_id, cand.request_id, ai, '記憶の候補を見送り: ' + candId + '（' + cand.by + '）' + (params.reason ? ' ' + wkOneLine_(params.reason, 100) : ''));
+      return { ok: true, candidate_id: candId, rejected: true };
+    }
 
     if (!unitId || !summary) throw wkErr_('INVALID_PARAMS', 'unit_id と summary は必須です');
     if (rawMemId && !/^[A-Za-z0-9_-]{1,32}$/.test(rawMemId)) {
@@ -277,6 +423,10 @@ function wkMemory(params, ai) {
       memId = 'M' + ('000' + (maxN + 1)).slice(-3);
     }
 
+    // 本文の指定がなければ、今の本文を残して候補の内容を書き足す（要約だけの書き直しで本文を失わない）
+    var existing = entries.filter(function (e) { return e.id === memId; })[0];
+    if (!body) body = [existing ? wkMemoryBody_(st, existing) : '', from.body || (existing && cand ? cand.summary : '')].filter(Boolean).join('\n\n');
+
     var fileName = memId + '.md';
     var today = wkTodayJst_();
     var bodyContent = '# ' + memId + ': ' + summary + '\n\n- 単位: ' + unitId + '\n- 分野: ' + field + '\n- 更新: ' + today + '\n\n' + (body || summary) + '\n';
@@ -298,7 +448,8 @@ function wkMemory(params, ai) {
     if (!updated) outLines.push(newLine);
     idxFile.setContent(outLines.join('\n') + '\n');
 
-    wkAppendEvent_(st.ss, unitId, wkSafeEventId_(reqId, ''), ai, '記憶更新: ' + memId + ' (' + summary.slice(0, 60) + ')');
+    if (cand) dropCandidate();
+    wkAppendEvent_(st.ss, unitId, wkSafeEventId_(reqId, ''), ai, '記憶更新: ' + memId + ' (' + summary.slice(0, 60) + ')' + (cand ? '（候補 ' + candId + '・' + cand.by + '）' : ''));
     return { ok: true, id: memId, unit_id: unitId, field: field, line: newLine };
   });
 }

@@ -556,7 +556,8 @@ function wkNext(params, ai) {
       mode: isStart ? 'start' : 'list',
       stopped: stoppedUnits.length > 0 && items.length === 0,
       stopped_units: stoppedUnits,
-      items: items
+      items: items,
+      memory_candidates: ai === 'ムニン' && !isStart ? wkReadCandidates_(st).items.slice(0, 20) : []
     };
   });
 }
@@ -605,44 +606,10 @@ function wkReport(params, ai) {
       throw wkErr_('UNIT_STOPPED', '単位が停止中のため報告を受け付けられません');
     }
 
-    // 事前検証（途中書き込み防止）＋同一呼出・同日同一依頼の再報告による二重記録防止
-    var validMems = [];
-    var seenInCall = {};
-    for (var i = 0; i < usedMems.length; i++) {
-      var mid = String(usedMems[i] || '').trim();
-      if (!mid) continue;
-      if (!/^[A-Za-z0-9_-]{1,32}$/.test(mid)) {
-        throw wkErr_('INVALID_MEMORY_ID', '記憶idの形式が不正です: ' + mid.slice(0, 20));
-      }
-      if (seenInCall[mid]) continue;
-      seenInCall[mid] = true;
-      validMems.push(mid);
-    }
-
-    var today = wkTodayJst_();
-    var usageSh = st.ss.getSheetByName('記憶使用');
-    var existingUsage = wkReadRows_(st.ss, '記憶使用');
-    var existingSet = {};
-    for (var eu = 0; eu < existingUsage.length; eu++) {
-      var er = existingUsage[eu];
-      var ek = String(er['日付'] || '') + '\u0000' + String(er['AI'] || '') + '\u0000' +
-        String(er['記憶id'] || '') + '\u0000' + String(er['依頼id'] || '');
-      existingSet[ek] = true;
-    }
-    var toWriteMems = [];
-    for (var vm = 0; vm < validMems.length; vm++) {
-      var uk = today + '\u0000' + ai + '\u0000' + validMems[vm] + '\u0000' + reqId;
-      if (!existingSet[uk]) {
-        toWriteMems.push(validMems[vm]);
-        existingSet[uk] = true;
-      }
-    }
-    if (toWriteMems.length) {
-      wkEnsureRowCapacity_(usageSh, usageSh.getLastRow() + toWriteMems.length);
-      for (var wm = 0; wm < toWriteMems.length; wm++) {
-        wkAppendRow_(usageSh, [today, ai, toWriteMems[wm], reqId]);
-      }
-    }
+    // 記憶idは書く前に全件を検証し、同日・同じ依頼の再報告は重ねて数えない
+    var used = wkRecordMemoryUse_(st, usedMems, ai, reqId);
+    var validMems = used.valid;
+    var addedCands = wkAddCandidates_(st, candidates, ai, r['単位id'], uf ? uf.row['分野'] : '窓口', reqId);
 
     // 未受領のまま報告へ進んだ場合は、残存する古い承認カードを無効化
     wkInvalidateApprovals_(st.ss, reqId, '報告提出', ai, '');
@@ -655,15 +622,16 @@ function wkReport(params, ai) {
 
     var summary = '結果報告: ' + resultText.slice(0, 120) +
       (validMems.length ? ' [使用記憶:' + validMems.join(',') + ']' : '') +
-      (candidates.length ? ' [記憶候補:' + candidates.length + '件]' : '');
+      (addedCands.length ? ' [記憶候補:' + addedCands.join(',') + ']' : '');
     wkAppendEvent_(st.ss, r['単位id'], reqId, ai, summary);
     var prog = wkWriteProgressFile_(st, r['単位id']);
     return {
       ok: true,
       request_id: reqId,
       status: r['状態'],
-      used_memory_count: toWriteMems.length,
-      memory_candidates_count: candidates.length,
+      used_memory_count: used.written,
+      unknown_memory_ids: used.unknown,
+      memory_candidates_count: addedCands.length,
       progress_url: prog ? prog.url : ''
     };
   });
