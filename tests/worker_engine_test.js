@@ -260,4 +260,32 @@ check('大きめの台帳（依頼2,000・出来事12,000）でも1コマンド�
   assert.ok(t[10] < 150);
 });
 
+check('見張り: 専用の鍵で全体を見られ、知らせ終えた記録は状態・担当が変わると消える。状態が変わった後の記録は無効', () => {
+  const h = makeWorkHarness();
+  const WK = 'W'.repeat(40);
+  assert.strictEqual(h.engine.isWatch(WK), false, '未登録なら入口は閉じている');
+  h.env.WORK_KEY_WATCH = WK;
+  const id = h.owner('wk_submit', { unit_id: 'u_lms', body: '【架空】見張り' }).data.request.id;
+  const see = () => h.engine.watchView().requests.find((r) => r.id === id);
+  const note = (params, wkey = WK) => h.engine.watchNote({ wkey, params }).value;
+  const now = { id, status: '作業中', assignee: 'フギン' };
+  assert.deepStrictEqual([see().noted, see().status, see().assignee], [false, '作業中', 'フギン']);
+  assert.strictEqual(note(now, KEYS['フギン']).code, 'INVALID_WATCH_KEY');
+  assert.strictEqual(note({ ...now, status: '確認中' }).data.current, false);
+  assert.strictEqual(see().noted, false);
+  assert.strictEqual(note(now).data.current, true);
+  assert.strictEqual(see().noted, true);
+  assert.strictEqual(h.engine.snapshot().home.requests[0].ai_received, null, '届けたと言うまで考え中にしない');
+  note({ ...now, delivered: true });
+  assert.strictEqual(h.engine.snapshot().home.requests[0].ai_received.ai, 'フギン');
+  h.ai('フギン', 'wk_next', { request_id: id, start: true });
+  assert.strictEqual(see().noted, true, '作業開始だけでは知らせ直さない');
+  h.ai('フギン', 'wk_report', { request_id: id, result: '架空の結果' });
+  assert.deepStrictEqual([see().noted, see().status], [false, '確認中']);
+  for (const a of ['wk_home', 'wk_submit', 'wk_decide', 'wk_next', 'wk_claim']) {
+    const r = h.execute({ action: a, ai: '見張り', wkey: WK, params: {} }).response;
+    assert.ok(!r || r.ok === false, a);
+  }
+});
+
 console.log('\n全 ' + pass + ' 件のCloudflare版エンジン試験に合格しました');

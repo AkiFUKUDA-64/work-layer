@@ -153,15 +153,14 @@ class _Socket:
             pass
 
 
-def inboxes(api=None, ai=None, key=None):
-    """受け箱の全体が変わるたびに返し続ける。切れたら自動でつなぎ直し、直後に最新の全体を受け取る"""
-    api, ai, key = _conf(api, ai, key)
+def _messages(api, auth, on_alive=None):
+    """サーバーから届くメッセージを返し続ける。切れたら自動でつなぎ直し、直後に最新の全体を受け取る"""
     tries = 0
     while True:
         ws, done = None, threading.Event()
         try:
             ws = _Socket(api)
-            ws.send(json.dumps({"type": "auth", "ai": ai, "wkey": key}))
+            ws.send(json.dumps({"type": "auth", **auth}))
             # 応答が PING_SEC + PONG_WAIT_SEC のあいだ何も無ければ切れたとみなす（スリープ復帰・回線切替）
             ws.sock.settimeout(PING_SEC + PONG_WAIT_SEC)
 
@@ -174,15 +173,16 @@ def inboxes(api=None, ai=None, key=None):
             threading.Thread(target=beat, daemon=True).start()
             while True:
                 text = ws.recv()
+                if on_alive:
+                    on_alive()
                 if text == "pong":
                     continue
                 m = json.loads(text)
-                if m.get("type") == "inbox":
-                    tries = 0
-                    yield m
+                tries = 0
+                yield m
         except AuthError:
             raise
-        except (OSError, ConnectionError, http.client.HTTPException, ValueError) as e:
+        except (OSError, http.client.HTTPException, ValueError) as e:
             wait = BACKOFF_SEC[min(tries, len(BACKOFF_SEC) - 1)]
             tries += 1
             _log(f"接続し直します（{type(e).__name__}、{wait}秒後）")
@@ -191,6 +191,30 @@ def inboxes(api=None, ai=None, key=None):
             done.set()
             if ws:
                 ws.close()
+
+
+def inboxes(api=None, ai=None, key=None):
+    """1つのAIの受け箱。変わるたびに全体を返し続ける"""
+    api, ai, key = _conf(api, ai, key)
+    for m in _messages(api, {"ai": ai, "wkey": key}):
+        if m.get("type") == "inbox":
+            yield m
+
+
+def watch_views(api, key, on_alive=None):
+    """見張り専用（WORK_KEY_WATCH）。全AIの担当分・本人待ち・停止・承認待ちの全体を、変わるたびに返し続ける"""
+    for m in _messages(api.rstrip("/"), {"watch": True, "wkey": key}, on_alive):
+        if m.get("type") == "watch":
+            yield m
+
+
+def watch_note(api, key, item, delivered=False):
+    """見張り専用。知らせ終えたことを記録する。delivered=True なら画面が「（担当AI）が考え中」に変わる。
+    戻り値が False なら、知らせている間に状態が変わっている"""
+    r = call("wk_watch_note", {"id": item["id"], "status": item.get("status"), "assignee": item.get("assignee"), "delivered": delivered}, api=api.rstrip("/"), ai="見張り", key=key)
+    if not r.get("ok"):
+        raise RuntimeError("見張りの記録に失敗: " + str(r.get("code")))
+    return r["data"]["current"]
 
 
 class Picker:
